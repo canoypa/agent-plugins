@@ -8,19 +8,19 @@
 - Claude Platform（プロンプティング、モデル別ガイド、Agent Skills）: https://platform.claude.com/llms.txt
 - ChatGPT / Codex: https://learn.chatgpt.com/docs/llms.txt
 - OpenAI for developers（モデルごとのプロンプトガイド、skills や AGENTS.md の書き方の記事）: https://developers.openai.com/llms.txt
+- Gemini API（プロンプトの書き方）: https://aistudio.google.com/llms.txt
 - VS Code: https://code.visualstudio.com/llms.txt
 - GitHub Docs（Copilot）: https://docs.github.com/llms.txt
 
 ## ブログの一覧
 
-新しいモデルや機能に合わせた書き方の見直しが、記事として出る。
+モデルの提供元のブログ。新しいモデルに合わせた書き方の見直しが、記事として出る。
 
 - Anthropic Engineering: https://www.anthropic.com/engineering
 - Claude（製品の記事）: https://claude.com/resources/articles
 - Claude（開発者向け）: https://claude.dev/
 - OpenAI for developers: https://developers.openai.com/blog
-- GitHub Blog（Copilot）: https://github.blog/ai-and-ml/github-copilot/
-- VS Code: https://code.visualstudio.com/blogs
+- Google Developers Blog: https://developers.googleblog.com/
 
 ## 複数のクライアントに共通の仕様
 
@@ -97,9 +97,8 @@
 - Codex
   - プロンプトの書き方: https://learn.chatgpt.com/docs/prompting
   - モデルの世代に合わせた skill と AGENTS.md の見直し: https://developers.openai.com/blog/rethinking-skills-and-prompts-for-gpt-6-astra
-- Copilot
-  - instructions の書き方: https://docs.github.com/en/copilot/concepts/prompting/response-customization
-  - code review 向け: https://docs.github.com/en/copilot/tutorials/customize-code-review
+- Gemini
+  - プロンプトの書き方: https://aistudio.google.com/docs/prompting-strategies
 
 ## 試す、評価する
 

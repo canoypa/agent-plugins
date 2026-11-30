@@ -1,6 +1,6 @@
 # 指示ファイルと判断の関係: 公式のページの読みと、そこに書かれていない見方
 
-指示ファイル（CLAUDE.md、AGENTS.md、SKILL.md、rules、hooks、サブエージェントなど）がエージェントの判断にどう効くかを、下の公式ドキュメントとブログから読み取って並べた。各項目の末尾の括弧が、拠ったページである。ページは更新され、勧められる書き方はモデルの世代でも変わるので、ここの文を案や診断に使うときは、括弧のページを開いて今の記述で確かめ、そのページを根拠として示す。公式のページに書かれていなかった見方は、末尾の節に分けてある。
+指示ファイル（CLAUDE.md、AGENTS.md、SKILL.md、rules、hooks、サブエージェントなど）がエージェントの判断にどう効くかを、モデルの提供元（Anthropic、OpenAI）の下の公式ドキュメントとブログから読み取って並べた。各項目の末尾の括弧が、拠ったページである。ページは更新され、勧められる書き方はモデルの世代でも変わるので、ここの文を案や診断に使うときは、括弧のページを開いて今の記述で確かめ、そのページを根拠として示す。公式のページに書かれていなかった見方は、末尾の節に分けてある。
 
 置き場所、読み込まれる条件、サイズの上限、frontmatter の項目といった仕様は、[sources.md](sources.md) から公式のページで確かめる。
 
@@ -19,14 +19,13 @@
 - Steering Claude Code: https://claude.com/resources/articles/steering-claude-code-skills-hooks-rules-subagents-and-more
 - Codex AGENTS.md: https://learn.chatgpt.com/docs/agent-configuration/agents-md
 - Rethinking skills and prompts: https://developers.openai.com/blog/rethinking-skills-and-prompts-for-gpt-6-astra
-- Copilot custom instructions: https://docs.github.com/en/copilot/concepts/prompting/response-customization
 
 ## 指示が判断になるまで
 
 - 指示ファイルの中身はコンテキストとして渡されるもので、強制される設定ではない。曖昧な指示や矛盾した指示は、守られないことがある。（Memory）
 - 指示がコンテキストに入るかどうかは、ファイルの大きさ、設定での除外、subagent に渡るかで変わる。パスを指定した rules やサブディレクトリの指示ファイルは、compaction のあと、該当するファイルにもう一度触れるまで戻らない。（Memory、Context window、Subagents）
 - skill は、普段は name と description だけがコンテキストに入り、本文は使われるときに読まれる。description に依頼で使われる言葉が無ければ選ばれず、範囲が広すぎれば関係のない場面でも選ばれる。migration 用の skill の description に「データベースを扱うとき」と書くと、データベースに触れるたびに読み込まれる。（Skills、Skill authoring best practices、Rethinking skills and prompts）
-- 多くのクライアントは、当てはまる指示ファイルを、優先順位を決めずに合わせて渡す。ユーザーの指示とプロジェクトの指示が矛盾すると、どちらに従うかは決まらない。連結して、後ろに来る指示が優先されるクライアントもある。（Copilot custom instructions、Memory、Codex AGENTS.md）
+- ユーザーの指示とプロジェクトの指示が矛盾すると、どちらに従うかは決まらない。指示ファイルを連結して、後ろに来る指示が優先されるクライアントもある。（Memory、Codex AGENTS.md）
 - 指示に理由や背景を添えると、モデルはその説明から一般化する。（Prompting best practices）
 - 手順を細かく決めた指示や、条件ごとの動きを書き込んだ指示は壊れやすい。一般的な指示のほうがよい結果になることが多く、以前は役に立った細かい指定が、今のモデルでは妨げになることがある。（Prompting best practices、Context engineering、Rethinking skills and prompts）
 
@@ -45,7 +44,7 @@
 
 ## 仕組みが何をするか
 
-Claude Code のページに拠る。仕組みがあるかどうかも、優先のされ方も、クライアントによって違う（Copilot custom instructions）。
+Claude Code のページに拠る。
 
 | 仕組み | 働き | 拠ったページ |
 |---|---|---|
