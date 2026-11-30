@@ -1,6 +1,6 @@
-# 公式ドキュメントの参照先
+# 公式ドキュメントとブログの参照先
 
-確かめたいことごとに、どのページを見ればよいかをまとめた。ここにないページは、各クライアントのページ一覧（llms.txt）から探す。
+確かめたいことごとに、どのページを見ればよいかをまとめた。ここにないページは、各クライアントのページ一覧（llms.txt）とブログの一覧から探す。
 
 ## ページ一覧
 
@@ -10,6 +10,17 @@
 - OpenAI for developers（モデルごとのプロンプトガイド、skills や AGENTS.md の書き方の記事）: https://developers.openai.com/llms.txt
 - VS Code: https://code.visualstudio.com/llms.txt
 - GitHub Docs（Copilot）: https://docs.github.com/llms.txt
+
+## ブログの一覧
+
+新しいモデルや機能に合わせた書き方の見直しが、記事として出る。
+
+- Anthropic Engineering: https://www.anthropic.com/engineering
+- Claude（製品の記事）: https://claude.com/resources/articles
+- Claude（開発者向け）: https://claude.dev/
+- OpenAI for developers: https://developers.openai.com/blog
+- GitHub Blog（Copilot）: https://github.blog/ai-and-ml/github-copilot/
+- VS Code: https://code.visualstudio.com/blogs
 
 ## 複数のクライアントに共通の仕様
 
@@ -82,7 +93,10 @@
   - skill の書き方: https://platform.claude.com/docs/en/agents-and-tools/agent-skills/best-practices
   - CLAUDE.md の書き方と機能の使い分け: https://code.claude.com/docs/en/best-practices
   - コンテキストエンジニアリング: https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents
-- Codex: https://learn.chatgpt.com/docs/prompting
+  - CLAUDE.md・skills・hooks・subagents の使い分け: https://claude.com/resources/articles/steering-claude-code-skills-hooks-rules-subagents-and-more
+- Codex
+  - プロンプトの書き方: https://learn.chatgpt.com/docs/prompting
+  - モデルの世代に合わせた skill と AGENTS.md の見直し: https://developers.openai.com/blog/rethinking-skills-and-prompts-for-gpt-6-astra
 - Copilot
   - instructions の書き方: https://docs.github.com/en/copilot/concepts/prompting/response-customization
   - code review 向け: https://docs.github.com/en/copilot/tutorials/customize-code-review
