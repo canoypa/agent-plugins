@@ -33,7 +33,7 @@ The skill text enters the conversation when you run the command. A hook then rec
 
 `off` removes the record.
 
-Nothing is blocked. The coordinator can still edit files and run commands, so it can keep notes, read the current state, and do a small fix when you ask for it in place. Whether it hands work to a thread depends on the skill text and the model, and a smaller model may do a small change itself.
+Nothing is blocked. The coordinator can still edit files and run commands, because it needs them to keep notes and read the current state. Whether it hands work to a thread depends on the skill text and the model, and a smaller model may do a small change itself.
 
 ## Limitations
 
