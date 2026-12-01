@@ -1,0 +1,66 @@
+#!/usr/bin/perl
+# Keeps coordinate-mode on for a session. The client offers plugins no session state,
+# so the state is one marker file per session ID, which stays the same across resume.
+#   UserPromptExpansion: /coordinate-mode [on|off] creates or removes the marker.
+#   UserPromptSubmit:    a session with a marker gets one line of context naming its role.
+#   SessionStart:        after compaction, a session with a marker gets the skill text again.
+use strict;
+use warnings;
+use utf8;
+binmode STDOUT, ":encoding(UTF-8)";
+use JSON::PP;
+use File::Path qw(make_path);
+
+my $input = eval { decode_json(do { local $/; <STDIN> }) } or exit 0;
+my $session = $input->{session_id} // '';
+my $data = $ENV{CLAUDE_PLUGIN_DATA} // '';
+exit 0 unless $data ne '' && $session =~ /\A[\w-]+\z/;
+
+my $dir = "$data/coordinate-mode";
+my $marker = "$dir/$session";
+my $event = $input->{hook_event_name} // '';
+my $command = qr{\A/?(?:project:)?coordinate-mode\z};
+
+if ($event eq 'UserPromptExpansion') {
+    exit 0 unless ($input->{command_name} // '') =~ $command;
+    my ($arg) = split ' ', $input->{command_args} // '';
+    if (defined $arg && $arg =~ /\A\W*off\W*\z/i) {
+        unlink $marker;
+    } else {
+        make_path($dir);
+        if (open my $fh, '>', $marker) { close $fh }
+    }
+    exit 0;
+}
+
+if ($event eq 'SessionStart') {
+    # Compaction drops the skill text from the conversation, and the reminder points at that text.
+    exit 0 unless -e $marker && ($input->{source} // '') eq 'compact';
+    my $skill = ($ENV{CLAUDE_PLUGIN_ROOT} // '') . '/skills/coordinate-mode/SKILL.md';
+    open my $fh, '<:encoding(UTF-8)', $skill or exit 0;
+    my $text = do { local $/; <$fh> };
+    close $fh;
+    # Keep the role text only: the frontmatter and the on/off paragraph end where the first heading starts.
+    $text =~ s/\A.*?^(?=# )//ms or exit 0;
+    print JSON::PP->new->encode({
+        hookSpecificOutput => {
+            hookEventName => 'SessionStart',
+            additionalContext => "coordinate-mode は on。会話が圧縮されたので、coordinate-mode の skill の本文をここに付け直す。\n\n$text",
+        },
+    });
+    exit 0;
+}
+
+if ($event eq 'UserPromptSubmit') {
+    exit 0 unless -e $marker;
+    # The turn that runs /coordinate-mode gets the skill itself; a reminder would contradict "off".
+    my ($first) = split ' ', $input->{prompt} // '';
+    exit 0 if defined $first && $first =~ $command;
+    print JSON::PP->new->encode({
+        hookSpecificOutput => {
+            hookEventName => 'UserPromptSubmit',
+            additionalContext => 'coordinate-mode は on。このセッションのあなたは、coordinate-mode の skill の本文に沿って動くまとめ役である。',
+        },
+    });
+}
+exit 0;
