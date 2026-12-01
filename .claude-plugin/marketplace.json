@@ -39,6 +39,11 @@
       "name": "chore",
       "description": "A collection of small extras.",
       "source": "./plugins/chore"
+    },
+    {
+      "name": "project",
+      "description": "Run a session as a project coordinator that hands work to threads.",
+      "source": "./plugins/project"
     }
   ]
 }

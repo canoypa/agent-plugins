@@ -1,0 +1,5 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "project",
+  "description": "Run a session as a project coordinator that hands work to threads."
+}
