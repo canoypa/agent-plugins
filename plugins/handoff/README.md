@@ -9,7 +9,7 @@ Hands work over to a session that has not seen the conversation, through a writt
 - Followed by a piece of work, it delegates that piece to a new session. The current session keeps the rest.
 - With `--clear`, it clears the current session's conversation, and the same work continues from the record with a clean context.
 
-In both cases the reader has only the record, so the record is written to stand on its own. Your requests, decisions, and corrections stay close to your own words, and the agent's explanations are condensed. What was verified is kept apart from what was only inferred. Anything already written elsewhere, such as ADRs, notes, issues, or commits, is linked by path or URL instead of copied. Secrets are redacted. If a record for the same work already exists, it is updated instead of creating a new one.
+In both cases the reader has only the record, so the record is written to stand on its own. Every line is a fact about the work that the reader uses to decide what to do next, not an account of how the session went. Your requests and decisions stay close to your own words, corrections appear as what was settled, and the agent's explanations are condensed. What was verified is kept apart from what was only inferred. Anything already written elsewhere, such as ADRs, notes, issues, or commits, is linked by path or URL instead of copied. Secrets are redacted. If a record for the same work already exists, it is updated instead of creating a new one.
 
 The session that receives the record is told that the previous agent wrote it, and is asked to tell you its understanding of the goal, the current state, and the next step before doing any of the work. It starts once you confirm.
 
