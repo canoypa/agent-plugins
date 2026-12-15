@@ -1,0 +1,231 @@
+季語の候補: おでん、日向ぼこ、風花、白菜、冬木立
+
+タイトル: feat: haiku の句を付けるレビューを、提出したエージェントに URL で指定させる
+
+## 概要
+
+俳句を付けるレビューを、コマンド文字列から推し量るのをやめ、提出したエージェントが URL で指定する形にする。GraphQL の mutation で提出したレビューや、`…; }; gh api …` のように演算子が単語に付いた複合コマンドで出したレビューに、句が付かなかったため。
+
+## 内容
+
+- PostToolUse の `remind` が、`review` を含むコマンドの後に、`append-haiku` の使い方をエージェントに伝える
+  - Bash ツールの環境には `CLAUDE_PLUGIN_ROOT` が入らないので、スクリプトの絶対パスを文面に入れる
+- `append-haiku` はレビューの URL を引数に取る。句を付けるのは、次をすべて満たすレビューだけ
+  - 自分のレビュー
+  - PENDING ではない
+  - まだ句がない
+  - 提出から 10 分以内
+- hooks の `if` を `Bash(*eview*)` にする
+  - `if` は大文字小文字を区別し、`submitPullRequestReview` には小文字の `review` が無いため
+  - `*review*` と `*Review*` の 2 つに分けると、両方を含むコマンドでスクリプトが 2 回走るため
+- 投稿の形を問わなくなるので、`review_commands` の設定を外す
+
+## 確認
+
+- `if` の照合: `claude -p --settings` で `echo submitPullRequestReview` と `echo pr-review-lower` を実行し、`*review*`・`*Review*`・`*eview*` のどれに当たるかを確かめた（Claude Code 2.1.296）
+- `remind`: hook の入力 JSON を直接渡し、提出のコマンドでは説明を返し、`append-haiku` 自身のコマンドや無関係なコマンドでは何も出さないことを確かめた
+- `append-haiku`: 実在のレビューの URL を渡し、不正な URL、提出から 10 分を過ぎたレビュー、他人のレビューを拒否することを確かめた
+- `scripts/validate.sh` が通る
+- [x] 実際にレビューを提出し、エージェントが `append-haiku` を呼んで句が付く
+  - インストール済みの旧版を無効にし、`claude -p --plugin-dir plugins/haiku` に `gh pr review --comment` でこの PR へのレビューを頼んだ。エージェントは提出後にレビューの URL を調べて `append-haiku` に渡し、数十秒後にそのレビューへ句が付いた
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)
+
+
+変更ファイル:
+plugins/haiku/README.md
+plugins/haiku/hooks/hooks.json
+plugins/haiku/plugin.json
+plugins/haiku/scripts/append-haiku
+plugins/haiku/scripts/remind
+
+差分（先頭）:
+diff --git a/plugins/haiku/README.md b/plugins/haiku/README.md
+index dbfe19c..6cb99d4 100644
+--- a/plugins/haiku/README.md
++++ b/plugins/haiku/README.md
+@@ -17,16 +17,12 @@ LGTM
+ 
+ Claude Haiku writes the haiku from the pull request's title, description, and diff. It uses a seasonal word that matches today's date.
+ 
+-Reviews posted with `gh pr review`, or with `gh api` to a pull request's `reviews` endpoint, get a haiku.
++## How it works
+ 
+-## Other review commands
++When your agent runs a shell command that mentions `review`, the plugin tells the agent how to add a haiku. If the command submitted a review, the agent runs `append-haiku` with the review's URL.
+ 
+-If you post reviews with another command, such as a `gh` extension, add it to the plugin's `review_commands` option:
++Any command that submits a review works, such as `gh pr review`, `gh api`, or a `gh` extension.
+ 
+-```text
+-gh my-extension reviews create
+-```
+-
+-The command must contain `review` and print the URL of the review it posted. This option is available only in Claude Code; in other clients that run plugin hooks, only `gh pr review` and `gh api` are covered.
++Only your own review gets a haiku, and only within 10 minutes after you submit it.
+ 
+ Requires the `claude` CLI, `gh`, and Perl.
+diff --git a/plugins/haiku/hooks/hooks.json b/plugins/haiku/hooks/hooks.json
+index 357bf66..3d735e8 100644
+--- a/plugins/haiku/hooks/hooks.json
++++ b/plugins/haiku/hooks/hooks.json
+@@ -1,25 +1,13 @@
+ {
+   "hooks": {
+-    "PreToolUse": [
+-      {
+-        "matcher": "Bash",
+-        "hooks": [
+-          {
+-            "type": "command",
+-            "if": "Bash(*review*)",
+-            "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/append-haiku\""
+-          }
+-        ]
+-      }
+-    ],
+     "PostToolUse": [
+       {
+         "matcher": "Bash",
+         "hooks": [
+           {
+             "type": "command",
+-            "if": "Bash(*review*)",
+-            "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/append-haiku\""
++            "if": "Bash(*eview*)",
++            "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/remind\""
+           }
+         ]
+       }
+diff --git a/plugins/haiku/plugin.json b/plugins/haiku/plugin.json
+index 7396763..d2c6049 100644
+--- a/plugins/haiku/plugin.json
++++ b/plugins/haiku/plugin.json
+@@ -1,13 +1,5 @@
+ {
+   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+   "name": "haiku",
+-  "description": "Claude Haiku writes a \"haiku\" for every review you submit.",
+-  "userConfig": {
+-    "review_commands": {
+-      "type": "string",
+-      "multiple": true,
+-      "title": "Other review commands",
+-      "description": "Commands that post a review and print its URL, such as a gh extension. Example: gh my-extension reviews create"
+-    }
+-  }
++  "description": "Claude Haiku writes a \"haiku\" for every review you submit."
+ }
+diff --git a/plugins/haiku/scripts/append-haiku b/plugins/haiku/scripts/append-haiku
+index 250f48d..86a4fd3 100755
+--- a/plugins/haiku/scripts/append-haiku
++++ b/plugins/haiku/scripts/append-haiku
+@@ -1,149 +1,73 @@
+ #!/usr/bin/perl
+-# PreToolUse/PostToolUse hook: after a pull request review is posted with gh, appends a haiku about the pull request to it as a footer.
+-#
+-# PreToolUse records the user's latest review on each pull request the command targets, or the pending review it submits,
+-# and PostToolUse adds the haiku only to a review that is new or submitted since then, so a failed or backgrounded command
+-# never edits an older review.
++# Usage: append-haiku <review URL>
++# Appends a haiku about the pull request, as a footer, to a review the user has just submitted.
+ use strict;
+ use warnings;
+ use utf8;
+ use open qw(:std :encoding(UTF-8));
+-use Encode qw(encode_utf8);
++use Encode qw(decode_utf8 encode_utf8);
+ use JSON::PP;
+ use Cwd qw(abs_path);
+ use File::Basename qw(dirname);
+ use File::Spec;
+ use File::Temp qw(tempfile);
+ use POSIX qw(setsid _exit);
+-use Text::ParseWords qw(shellwords);
++use Time::Local qw(timegm);
+ 
+-my $json = JSON::PP->new->canonical;
+-my $input = $json->decode(do { local $/; <STDIN> });
+-my $command = $input->{tool_input}{command} // '';
+-exit 0 unless $command =~ /review/;
++# A wrong URL must not edit an older review, so only a review submitted this recently gets a haiku.
++my $max_age = 10 * 60;
+ 
+-my $cwd = $input->{cwd} // '.';
++my $json = JSON::PP->new->canonical;
+ my $haiku_sh = abs_path(dirname(__FILE__)) . '/haiku.sh';
+-my @review_commands = map { [split ' '] } grep { /\S/ } split /,/, $ENV{CLAUDE_PLUGIN_OPTION_REVIEW_COMMANDS} // '';
+-my $data_dir = $ENV{CLAUDE_PLUGIN_DATA} || $ENV{PLUGIN_DATA} || File::Spec->tmpdir;
+-my $snapshot_file = File::Spec->catfile($data_dir, 'before-' . (($input->{tool_use_id} // '') =~ s/\W//gr) . '.json');
+-my %login;
+-
+-exit main($input->{hook_event_name} // '');
+-
+-sub main {
+-    my $event = shift;
+-    my @invocations = invocations($command);
+-
+-    if ($event eq 'PreToolUse') {
+-        my @targets = grep { !defined $_->{id} || (review($_, $_->{id})->{state} // '') eq 'PENDING' }
+-            map { review_target($_) } @invocations;
+-        $_->{latest} = latest_review_id($_) for grep { !defined $_->{id} } @targets;
+-        save_snapshot(@targets);
+-        return 0;
+-    }
+-    return 0 unless $event eq 'PostToolUse';
+-
+-    my @reviews = (load_snapshot(), printed_review(@invocations));
+-    return 0 unless @reviews;
+-    detach();
+-    for my $review (@reviews) {
+-        my $id = $review->{id} // new_review_id($review) or next;
+-        append_haiku($review, $id);
+-    }
+-    return 0;
+-}
+-
+-# Splits the command into the commands it runs, each with the directory and environment it runs in.
+-sub invocations {
+-    my $text = shift;
+-    # Heredoc bodies are not shell words, and an apostrophe in one would unbalance the quoting below.
+-    $text =~ s/<<-?[ \t]*(["']?)(\w+)\1([^\n]*)\n(.*?)\n[ \t]*\2(?=\n|\z)/$3/gs;
+-    my @words = shellwords($text);
+-    my ($dir, @invocations, @segment) = ($cwd);
+-    for my $word (@words, ';') {
+-        if ($word !~ /^(?:&&|\|\||;|\||&)$/) { push @segment, $word; next }
+-        my %env;
+-        while (@segment && $segment[0] =~ /^([A-Za-z_]\w*)=(.*)\z/s) { $env{$1} = $2; shift @segment }
+-        if (@segment && $segment[0] eq 'cd' && defined $segment[1]) {
+-            $dir = File::Spec->rel2abs($segment[1] =~ s/^~(?=\/|\z)/$ENV{HOME}/r, $dir);
+-        } elsif (@segment) {
+-            push @invocations, { dir => $dir, env => \%env, args => [@segment] };
+-        }
+-        @segment = ();
+-    }
+-    return @invocations;
+-}
+-
+-# The pull request a gh invocation posts a review to, as { host, repo, number }, plus id when the command names the review.
+-sub review_target {
+-    my $inv = shift;
+-    my ($program, @args) = @{ $inv->{args} };
+-    return unless $program eq 'gh';
+-    my %opts = (dir => $inv->{dir}, env => $inv->{env});
+-
+-    if (starts_with(\@args, 'api')) {
+-        my $method = flag_value('-X|--method', @args);
+-        my $writes = defined $method ? $method =~ /^(?:POST|PUT)\z/i
+-                   : grep { /^(?:-f|-F|--raw-field|--field|--input)(?:=|\z)/ || /^-[fF]./ } @args;
+-        return unless $writes;
+-        my ($path) = grep { m{^/?repos/[^/]+/[^/]+/pulls/\d+/reviews(?:/\d+/events)?\z} } @args or return;
+-        my ($repo, $number, $id) = $path =~ m{repos/([^/]+/[^/]+)/pulls/(\d+)/reviews(?:/(\d+))?};
+-        my $host = flag_value('--hostname', @args) // $inv->{env}{GH_HOST} // $ENV{GH_HOST} // 'github.com';
+-        # gh fills {owner} and {repo} from the current repository; ask it to do the same.
+-        $repo = run(\%opts, 'gh', 'api', '--hostname', $host, "repos/$repo", '--jq', '.full_name') if $repo =~ /[{}]/;
+-        return unless $repo;
+-        return { host => $host, repo => $repo, number => $number, defined $id ? (id => $id) : () };
+-    }
+-
+-    if (starts_with(\@args, 'pr', 'review')) {
+-        my @repo_flag = map { ('--repo', $_) } grep { defined } flag_value('-R|--repo', @args);
+-      

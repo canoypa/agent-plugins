@@ -1,0 +1,103 @@
+季語の候補: 鍋、初夢、霜、水仙、冬椿
+
+タイトル: feat: chore プラグインを加え、セッションをアーカイブする archive を置く
+
+## Why
+
+セッションを、その中から `/chore:archive` と打つだけでアーカイブできるようにする。単独のプラグインにするほどではないので、こうした細かなものを置く `chore` プラグインを作り、その最初の一つとして置く。
+
+アーカイブのツールは、ユーザーがそのセッションのアーカイブにはっきり同意したときにだけ使える。ユーザーが `/chore:archive` と打つこと自体をその同意にする。そのため Claude が自分の判断ではこの skill を使わないようにし、打たれたら改めて確認しない。アーカイブは戻せる（会話はそのまま、未コミットの変更がある worktree とブランチは残る）ので、確認を挟まなくても失うものはない。
+
+## What
+
+- `chore` プラグインを加える
+- `/chore:archive` で、今のセッション、または題名か ID で指したセッションをアーカイブする
+
+## 確認
+
+- 使い捨てのセッションで、auto モードからアーカイブのツールに `"self"` を渡してアーカイブできた
+- 未確認: デスクトップアプリで `/chore:archive` を呼ぶこと。題名か ID で指す道筋
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)
+
+
+変更ファイル:
+.claude-plugin/marketplace.json
+plugins/chore/.claude-plugin/plugin.json
+plugins/chore/README.md
+plugins/chore/plugin.json
+plugins/chore/skills/archive/SKILL.md
+
+差分（先頭）:
+diff --git a/.claude-plugin/marketplace.json b/.claude-plugin/marketplace.json
+index e92439f..d920e01 100644
+--- a/.claude-plugin/marketplace.json
++++ b/.claude-plugin/marketplace.json
+@@ -34,6 +34,11 @@
+       "name": "haiku",
+       "description": "Claude Haiku writes a \"haiku\" for every review you submit.",
+       "source": "./plugins/haiku"
++    },
++    {
++      "name": "chore",
++      "description": "A collection of small extras.",
++      "source": "./plugins/chore"
+     }
+   ]
+ }
+diff --git a/plugins/chore/.claude-plugin/plugin.json b/plugins/chore/.claude-plugin/plugin.json
+new file mode 120000
+index 0000000..4d1a686
+--- /dev/null
++++ b/plugins/chore/.claude-plugin/plugin.json
+@@ -0,0 +1 @@
++../plugin.json
+\ No newline at end of file
+diff --git a/plugins/chore/README.md b/plugins/chore/README.md
+new file mode 100644
+index 0000000..e7f70c5
+--- /dev/null
++++ b/plugins/chore/README.md
+@@ -0,0 +1,15 @@
++# chore
++
++A collection of small extras.
++
++## archive
++
++```text
++/chore:archive [session title or ID]
++```
++
++`/chore:archive` archives the current session, or the session whose title or ID you give.
++
++Claude uses this skill only when you type `/chore:archive`.
++
++Requires the Claude desktop app, which provides the tool that archives sessions.
+diff --git a/plugins/chore/plugin.json b/plugins/chore/plugin.json
+new file mode 100644
+index 0000000..e24b280
+--- /dev/null
++++ b/plugins/chore/plugin.json
+@@ -0,0 +1,5 @@
++{
++  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
++  "name": "chore",
++  "description": "A collection of small extras."
++}
+diff --git a/plugins/chore/skills/archive/SKILL.md b/plugins/chore/skills/archive/SKILL.md
+new file mode 100644
+index 0000000..50072d8
+--- /dev/null
++++ b/plugins/chore/skills/archive/SKILL.md
+@@ -0,0 +1,10 @@
++---
++name: archive
++description: 今のセッション、または題名か ID で指したセッションをアーカイブする。
++argument-hint: "[セッションの題名か ID]"
++disable-model-invocation: true
++---
++
++ユーザーがこの skill を呼んだことを、指したセッションをアーカイブすることへの同意として扱い、改めて確認を取らずにアーカイブする。
++
++ARGUMENTS が空なら今のセッションを、あれば ARGUMENTS 全体を一つの題名か ID として、それが指すセッションをアーカイブする。題名で当てたものは、取り違えに気づいて戻せるよう、結果に題名と ID を添える。当たらないか複数当たったときは、候補を見せて聞く。
