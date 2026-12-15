@@ -1,0 +1,571 @@
+diff --git a/.claude-plugin/marketplace.json b/.claude-plugin/marketplace.json
+index 76459d8..e92439f 100644
+--- a/.claude-plugin/marketplace.json
++++ b/.claude-plugin/marketplace.json
+@@ -29,6 +29,11 @@
+       "name": "handoff",
+       "description": "Leave the current session's state for whoever picks up the work next.",
+       "source": "./plugins/handoff"
++    },
++    {
++      "name": "haiku",
++      "description": "Claude Haiku writes a \"haiku\" for every review you submit.",
++      "source": "./plugins/haiku"
+     }
+   ]
+ }
+diff --git a/plugins/haiku/.claude-plugin/plugin.json b/plugins/haiku/.claude-plugin/plugin.json
+new file mode 120000
+index 0000000..4d1a686
+--- /dev/null
++++ b/plugins/haiku/.claude-plugin/plugin.json
+@@ -0,0 +1 @@
++../plugin.json
+\ No newline at end of file
+diff --git a/plugins/haiku/README.md b/plugins/haiku/README.md
+new file mode 100644
+index 0000000..d76d726
+--- /dev/null
++++ b/plugins/haiku/README.md
+@@ -0,0 +1,33 @@
++# haiku
++
++Claude Haiku writes a "haiku" for every review you submit. 🦀
++
++## What it does
++
++When your agent posts a pull request review for you, a haiku about the change is added to the end of the review:
++
++```markdown
++LGTM
++
++## Haiku
++
++🦀 整形と
++lintも型も
++鰯雲
++```
++
++Claude Haiku writes the haiku from the pull request's title, description, and diff. It uses a seasonal word that matches today's date.
++
++Reviews posted with `gh pr review`, or with `gh api` to a pull request's `reviews` endpoint, get a haiku.
++
++## Other review commands
++
++If you post reviews with another command, such as a `gh` extension, add it to the plugin's `review_commands` option:
++
++```text
++gh my-extension reviews create
++```
++
++The command must contain `review` and print the URL of the review it posted. This option is available only in Claude Code; in other clients that run plugin hooks, only `gh pr review` and `gh api` are covered.
++
++Requires the `claude` CLI, `gh`, and Perl.
+diff --git a/plugins/haiku/hooks/hooks.json b/plugins/haiku/hooks/hooks.json
+new file mode 100644
+index 0000000..357bf66
+--- /dev/null
++++ b/plugins/haiku/hooks/hooks.json
+@@ -0,0 +1,28 @@
++{
++  "hooks": {
++    "PreToolUse": [
++      {
++        "matcher": "Bash",
++        "hooks": [
++          {
++            "type": "command",
++            "if": "Bash(*review*)",
++            "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/append-haiku\""
++          }
++        ]
++      }
++    ],
++    "PostToolUse": [
++      {
++        "matcher": "Bash",
++        "hooks": [
++          {
++            "type": "command",
++            "if": "Bash(*review*)",
++            "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/append-haiku\""
++          }
++        ]
++      }
++    ]
++  }
++}
+diff --git a/plugins/haiku/plugin.json b/plugins/haiku/plugin.json
+new file mode 100644
+index 0000000..7396763
+--- /dev/null
++++ b/plugins/haiku/plugin.json
+@@ -0,0 +1,13 @@
++{
++  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
++  "name": "haiku",
++  "description": "Claude Haiku writes a \"haiku\" for every review you submit.",
++  "userConfig": {
++    "review_commands": {
++      "type": "string",
++      "multiple": true,
++      "title": "Other review commands",
++      "description": "Commands that post a review and print its URL, such as a gh extension. Example: gh my-extension reviews create"
++    }
++  }
++}
+diff --git a/plugins/haiku/scripts/append-haiku b/plugins/haiku/scripts/append-haiku
+new file mode 100755
+index 0000000..b29ce48
+--- /dev/null
++++ b/plugins/haiku/scripts/append-haiku
+@@ -0,0 +1,214 @@
++#!/usr/bin/perl
++# PreToolUse/PostToolUse hook: after a pull request review is posted with gh, appends a "## Haiku" section about the pull request to it.
++#
++# PreToolUse records the user's latest review on each pull request the command targets, and PostToolUse adds the
++# haiku only to a review that is new since then, so a failed or backgrounded command never edits an older review.
++use strict;
++use warnings;
++use utf8;
++use open qw(:std :encoding(UTF-8));
++use Encode qw(encode_utf8);
++use JSON::PP;
++use Cwd qw(abs_path);
++use File::Basename qw(dirname);
++use File::Spec;
++use File::Temp qw(tempfile);
++use POSIX qw(setsid _exit);
++use Text::ParseWords qw(shellwords);
++
++my $json = JSON::PP->new->canonical;
++my $input = $json->decode(do { local $/; <STDIN> });
++exit 0 unless ($input->{tool_name} // '') eq 'Bash';
++my $event = $input->{hook_event_name} // '';
++my $command = $input->{tool_input}{command} // '';
++exit 0 unless $command =~ /review/;
++my $haiku_sh = abs_path(dirname(__FILE__)) . '/haiku.sh';
++my $cwd = $input->{cwd} // '.';
++
++# Runs a command and returns its stdout, or '' if it fails.
++# Options: dir (working directory), env (extra environment), stdin (file to read).
++sub run {
++    my ($opts, @command) = @_;
++    my $pid = open(my $out, '-|') // return '';
++    if (!$pid) {
++        chdir $opts->{dir} or _exit(127) if defined $opts->{dir};
++        $ENV{$_} = $opts->{env}{$_} for keys %{ $opts->{env} // {} };
++        open STDIN, '<', $opts->{stdin} or _exit(127) if defined $opts->{stdin};
++        open STDERR, '>', File::Spec->devnull;
++        my @argv = map { encode_utf8($_) } @command;
++        exec { $argv[0] } @argv or _exit(127);
++    }
++    my $text = do { local $/; <$out> } // '';
++    close $out;
++    return $? == 0 ? $text =~ s/\s+\z//r : '';
++}
++
++sub flag_value {
++    my ($names, @args) = @_;
++    for my $i (0 .. $#args) {
++        return $1 if $args[$i] =~ /^(?:$names)=(.*)\z/s;
++        return $args[$i + 1] if $args[$i] =~ /^(?:$names)\z/ && $i < $#args;
++    }
++    return;
++}
++
++# Splits the command into the commands it runs, each with the directory and environment it runs in.
++sub invocations {
++    my $text = shift;
++    # Heredoc bodies are not shell words, and an apostrophe in one would unbalance the quoting below.
++    $text =~ s/<<-?[ \t]*(["']?)(\w+)\1([^\n]*)\n(.*?)\n[ \t]*\2(?=\n|\z)/$3/gs;
++    my @words = shellwords($text);
++    my ($dir, @invocations, @segment) = ($cwd);
++    for my $word (@words, ';') {
++        if ($word !~ /^(?:&&|\|\||;|\||&)$/) { push @segment, $word; next }
++        my %env;
++        $env{$1} = $2 while @segment && $segment[0] =~ /^([A-Za-z_]\w*)=(.*)\z/s && shift @segment;
++        if (@segment && $segment[0] eq 'cd' && defined $segment[1]) {
++            $dir = File::Spec->rel2abs($segment[1] =~ s/^~(?=\/|\z)/$ENV{HOME}/r, $dir);
++        } elsif (@segment) {
++            push @invocations, { dir => $dir, env => \%env, args => [@segment] };
++        }
++        @segment = ();
++    }
++    return @invocations;
++}
++
++sub starts_with {
++    my ($args, @prefix) = @_;
++    return @$args >= @prefix && !grep { $args->[$_] ne $prefix[$_] } 0 .. $#prefix;
++}
++
++my $review_url = qr{https?://([^/\s"]+)/([^/\s"]+/[^/\s"]+)/pull/(\d+)#pullrequestreview-(\d+)};
++
++# The pull request a review-posting invocation targets, as { host, repo, number }, or nothing if it posts no review.
++sub target {
++    my $inv = shift;
++    my ($program, @args) = @{ $inv->{args} };
++    return unless $program eq 'gh';
++    my %opts = (dir => $inv->{dir}, env => $inv->{env});
++    if (starts_with(\@args, 'api')) {
++        my $method = flag_value('-X|--method', @args);
++        my $writes = defined $method ? $method =~ /^(?:POST|PUT)\z/i
++                   : grep { /^(?:-f|-F|--raw-field|--field|--input)(?:=|\z)/ || /^-[fF]./ } @args;
++        my ($path) = grep { m{^/?repos/[^/]+/[^/]+/pulls/\d+/reviews(?:/\d+/events)?\z} } @args;
++        return unless $writes && $path;
++        my ($repo, $number) = $path =~ m{repos/([^/]+/[^/]+)/pulls/(\d+)};
++        my $host = flag_value('--hostname', @args) // $inv->{env}{GH_HOST} // $ENV{GH_HOST} // 'github.com';
++        # gh fills {owner} and {repo} from the current repository; ask it to do the same.
++        $repo = run(\%opts, 'gh', 'api', '--hostname', $host, "repos/$repo", '--jq', '.full_name') if $repo =~ /[{}]/;
++        return $repo ? { host => $host, repo => $repo, number => $number } : ();
++    }
++    if (starts_with(\@args, 'pr', 'review')) {
++        # Find the pull request argument by skipping the flags that take a value.
++        my @rest = @args[2 .. $#args];
++        my $selector;
++        while (defined(my $arg = shift @rest)) {
++            if ($arg =~ /^(?:-b|--body|-F|--body-file|-R|--repo)\z/) { shift @rest; next }
++            next if $arg =~ /^-/;
++            $selector = $arg;
++            last;
++        }
++        my @repo_flag = map { ('--repo', $_) } grep { defined } flag_value('-R|--repo', @args);
++        my $url = run(\%opts, 'gh', 'pr', 'view', grep({ defined } $selector), @repo_flag, '--json', 'url', '--jq', '.url');
++        my ($host, $repo, $number) = $url =~ m{^https?://([^/]+)/([^/]+/[^/]+)/pull/(\d+)};
++        return $repo ? { host => $host, repo => $repo, number => $number } : ();
++    }
++    return;
++}
++
++sub configured {
++    my $inv = shift;
++    my @commands = map { [split ' '] } grep { /\S/ } split /,/, $ENV{CLAUDE_PLUGIN_OPTION_REVIEW_COMMANDS} // '';
++    return grep { starts_with($inv->{args}, @$_) } @commands;
++}
++
++sub key { my $t = shift; "$t->{host} $t->{repo} $t->{number}" }
++
++my %login;
++sub login {
++    my $host = shift;
++    return $login{$host} //= run({}, 'gh', 'api', '--hostname', $host, 'user', '--jq', '.login');
++}
++
++# The id of the user's latest review on the pull request, or 0 if there is none.
++sub latest_review_id {
++    my $t = shift;
++    my $pages = $json->decode(run({}, 'gh', 'api', '--hostname', $t->{host}, '--paginate', '--slurp',
++        "repos/$t->{repo}/pulls/$t->{number}/reviews") || '[]');
++    my ($review) = reverse grep { ($_->{user}{login} // '') eq login($t->{host}) } map { @$_ } @$pages;
++    return $review ? $review->{id} : 0;
++}
++
++my $data_dir = $ENV{CLAUDE_PLUGIN_DATA} || $ENV{PLUGIN_DATA} || File::Spec->tmpdir;
++my $snapshot_file = File::Spec->catfile($data_dir, 'before-' . (($input->{tool_use_id} // '') =~ s/\W//gr) . '.json');
++
++my @invocations = invocations($command);
++
++if ($event eq 'PreToolUse') {
++    my %before = map { (key($_) => latest_review_id($_)) } map { target($_) } @invocations;
++    exit 0 unless %before;
++    mkdir $data_dir;
++    open my $fh, '>', $snapshot_file or exit 0;
++    print $fh $json->encode(\%before);
++    exit 0;
++}
++exit 0 unless $event eq 'PostToolUse';
++
++my %before = do {
++    my $text = -e $snapshot_file ? do { local (@ARGV, $/) = $snapshot_file; <> } : '{}';
++    unlink $snapshot_file;
++    %{ $json->decode($text) };
++};
++
++# Claude Code passes { stdout, stderr }; other clients pass the output text itself.
++my $response = $input->{tool_response};
++my $output = ref $response eq 'HASH' ? $response->{stdout} // '' : ref $response ? '' : $response // '';
++my %printed;
++$printed{"$1 $2 $3"} = $4 while $output =~ m{$review_url}g;
++
++# Reviews this command posted, as [target, review id or undef].
++my @posted;
++if (keys %printed == 1 && grep { configured($_) || (starts_with($_->{args}, 'gh', 'api') && target($_)) } @invocations) {
++    my ($key) = keys %printed;
++    my ($host, $repo, $number) = split / /, $key;
++    push @posted, [{ host => $host, repo => $repo, number => $number }, $printed{$key}];
++} else {
++    push @posted, map { [$_, undef] } grep { exists $before{key($_)} } map { target($_) } @invocations;
++}
++exit 0 unless @posted;
++
++# Composing takes a while; detach so the haiku still lands when the session ends first.
++defined(my $pid = fork) or exit 0;
++exit 0 if $pid;
++setsid();
++open STDIN, '<', File::Spec->devnull;
++open STDOUT, '>', File::Spec->devnull;
++open STDERR, '>', File::Spec->devnull;
++
++for (@posted) {
++    my ($t, $id) = @$_;
++    if (!defined $id) {
++        $id = latest_review_id($t);
++        next if !$id || $id == $before{key($t)};
++    }
++    my $api = sub { run({}, 'gh', 'api', '--hostname', $t->{host}, @_) };
++    my $review = $json->decode($api->("repos/$t->{repo}/pulls/$t->{number}/reviews/$id") || '{}');
++    next unless ($review->{user}{login} // '') eq login($t->{host});
++    my $body = $review->{body} // '';
++    next if $body =~ /^## Haiku\r?$/m;
++
++    my $pr = $json->decode($api->("repos/$t->{repo}/pulls/$t->{number}", '--jq', '{title, body}') || '{}');
++    my $diff = $api->("repos/$t->{repo}/pulls/$t->{number}", '-H', 'Accept: application/vnd.github.diff');
++    my $files = join "\n", $diff =~ m{^diff --git a/.+? b/(.+)$}mg;
++    my ($fh, $material) = tempfile(UNLINK => 1);
++    binmode $fh, ':encoding(UTF-8)';
++    print $fh "タイトル: ", $pr->{title} // '', "\n\n", $pr->{body} // '', "\n\n変更ファイル:\n$files\n\n差分（先頭）:\n",
++        substr($diff, 0, 8000), "\n";
++    close $fh;
++
++    my $poem = run({ stdin => $material }, $haiku_sh);
++    next unless length $poem;
++    $body =~ s/\s+\z//;
++    my $new_body = (length $body ? "$body\n\n" : '') . "## Haiku\n\n$poem\n";
++    $api->('-X', 'PUT', "repos/$t->{repo}/pulls/$t->{number}/reviews/$id", '-f', "body=$new_body");
++}
+diff --git a/plugins/haiku/scripts/haiku.sh b/plugins/haiku/scripts/haiku.sh
+new file mode 100755
+index 0000000..726dc11
+--- /dev/null
++++ b/plugins/haiku/scripts/haiku.sh
+@@ -0,0 +1,31 @@
++#!/bin/sh
++# 標準入力で受け取った題材から俳句を一句詠み、先頭に 🦀 を付けて出力する。
++set -eu
++
++# 季節は立春・立夏・立秋・立冬で区切る
++md=$(date +%m%d)
++if [ "$md" -ge 0204 ] && [ "$md" -lt 0506 ]; then season=spring
++elif [ "$md" -ge 0506 ] && [ "$md" -lt 0808 ]; then season=summer
++elif [ "$md" -ge 0808 ] && [ "$md" -lt 1107 ]; then season=autumn
++else season=winter
++fi
++# 候補を毎回入れ替えないと、モデルはいつも同じ季語を選ぶ
++kigo=$(sort -R "$(dirname "$0")/kigo/$season.txt" | head -5 | paste -sd ',' - | sed 's/,/、/g')
++
++system_prompt="あなたは俳人です。渡された題材（プルリクエストの内容）で、今回の変更を一緒に喜ぶ、陽気でちょっと浮かれた俳句を一句詠みます。
++
++俳句は五七五の定型で、季語を一つだけ入れ、切れを持たせます。詠み方は取り合わせにします。まず変更の中身（直したもの・足したもの、機能名やファイル名など）を具体的に描いた十二音ほどのフレーズを作り、次にそのフレーズと付きすぎず離れすぎず響き合う季語を、次の候補から一つ選んで、切れを挟んで取り合わせます。
++
++季語の候補: $kigo
++
++返答は句の3行だけで、前置きや解説は付けません。"
++
++poem=$(CLAUDE_CODE_DISABLE_CLAUDE_MDS=1 claude -p \
++  --model haiku \
++  --strict-mcp-config \
++  --system-prompt "$system_prompt" \
++  --tools "" \
++  --disable-slash-commands \
++  --no-session-persistence)
++
++printf '🦀 %s\n' "$poem"
+diff --git a/plugins/haiku/scripts/kigo/autumn.txt b/plugins/haiku/scripts/kigo/autumn.txt
+new file mode 100644
+index 0000000..30a6b1b
+--- /dev/null
++++ b/plugins/haiku/scripts/kigo/autumn.txt
+@@ -0,0 +1,45 @@
++爽やか
++冷やか
++夜長
++秋の暮
++秋の声
++名月
++月
++鰯雲
++秋風
++野分
++霧
++露
++秋の水
++刈田
++稲刈
++新米
++新酒
++運動会
++夜なべ
++灯火親し
++秋の灯
++月見
++菊人形
++鹿
++雁
++渡り鳥
++蜻蛉
++虫の声
++鈴虫
++蟋蟀
++栗
++柿
++林檎
++葡萄
++茸
++紅葉
++銀杏
++木の実
++団栗
++芒
++萩
++木犀
++稲穂
++秋晴
++天高し
+diff --git a/plugins/haiku/scripts/kigo/spring.txt b/plugins/haiku/scripts/kigo/spring.txt
+new file mode 100644
+index 0000000..a67ac5a
+--- /dev/null
++++ b/plugins/haiku/scripts/kigo/spring.txt
+@@ -0,0 +1,43 @@
++春めく
++麗か
++長閑
++日永
++遅日
++春の宵
++朧月
++春雨
++春風
++春一番
++東風
++陽炎
++花曇
++春の雪
++雪解
++山笑ふ
++春の水
++水温む
++野焼
++畑打
++種蒔
++卒業
++入学
++遠足
++花見
++雛祭
++凧
++風車
++石鹸玉
++鶯
++燕
++雲雀
++蛙
++蝶
++蜂
++桜
++梅
++菜の花
++蒲公英
++土筆
++菫
++チューリップ
++若布
+diff --git a/plugins/haiku/scripts/kigo/summer.txt b/plugins/haiku/scripts/kigo/summer.txt
+new file mode 100644
+index 0000000..09cf12c
+--- /dev/null
++++ b/plugins/haiku/scripts/kigo/summer.txt
+@@ -0,0 +1,42 @@
++薄暑
++梅雨
++五月雨
++夕立
++雲の峰
++炎天
++風薫る
++青嵐
++夏の月
++夕焼
++滝
++泉
++清水
++更衣
++風鈴
++団扇
++扇風機
++冷房
++打水
++浴衣
++麦茶
++冷奴
++ビール
++かき氷
++花火
++祭
++帰省
++昼寝
++蟬
++蛍
++金魚
++蚊
++蜥蜴
++時鳥
++紫陽花
++向日葵
++朝顔
++若葉
++青葉
++新緑
++薔薇
++筍
+diff --git a/plugins/haiku/scripts/kigo/winter.txt b/plugins/haiku/scripts/kigo/winter.txt
+new file mode 100644
+index 0000000..575f1de
+--- /dev/null
++++ b/plugins/haiku/scripts/kigo/winter.txt
+@@ -0,0 +1,44 @@
++小春
++冬日和
++短日
++冬の夜
++寒し
++冴ゆ
++時雨
++木枯
++初霜
++霜
++雪
++風花
++冬の月
++枯野
++冬木立
++落葉
++焚火
++炬燵
++湯たんぽ
++外套
++手袋
++マスク
++日向ぼこ
++大掃除
++年の暮
++年忘
++除夜の鐘
++初日
++初夢
++鍋
++おでん
++熱燗
++蜜柑
++白菜
++大根
++葱
++鯛焼
++鷹
++鴨
++鶴
++狐
++水仙
++山茶花
++冬椿

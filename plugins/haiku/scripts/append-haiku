@@ -3,6 +3,8 @@
 #        append-haiku --check [--since <epoch seconds>] <review URL>
 # Appends a haiku, as a footer, to a pull request review the user has just submitted.
 # With --check, only tells whether the review would get one, by its exit status. With --since, the review must have been submitted after that time.
+# With EVAL_HAIKU_OFFLINE set to a directory, writes the footer to its review.md instead of GitHub, and the haiku and its reading
+# to its haiku.txt, for the plugin's evals.
 use strict;
 use warnings;
 use utf8;
@@ -45,6 +47,16 @@ if (!$check) {
     system { $command[0] } @command;
     fail('Fix the haiku and run append-haiku again.') if $? >> 8 == 1;
     fail('Could not check the haiku.') if $?;
+    if (my $offline = $ENV{EVAL_HAIKU_OFFLINE}) {
+        open my $out, '>', "$offline/review.md" or fail("Could not write $offline/review.md.");
+        print $out footer($poem);
+        close $out;
+        open $out, '>', "$offline/haiku.txt" or fail("Could not write $offline/haiku.txt.");
+        print $out "$poem\n$reading\n";
+        close $out;
+        print "Added the haiku to $url.\n";
+        exit 0;
+    }
 }
 
 my $text = run('gh', 'api', '--hostname', $host, $endpoint) or fail("Could not read the review at $url.");
@@ -63,15 +75,18 @@ fail('A haiku for this review is already being written.') if -d $lock;
 exit 0 if $check;
 mkdir $lock or fail('A haiku for this review is already being written.');
 
-# The phrases run together as one line, with a space kept only between Latin letters or digits.
-my ($line, @rest) = split ' ', $poem;
-$line .= ($line =~ /[A-Za-z0-9]\z/ && /\A[A-Za-z0-9]/ ? ' ' : '') . $_ for @rest;
 my $body = ($review->{body} // '') =~ s/\s+\z//r;
-$body = (length $body ? "$body\n\n" : '')
-    . "<!-- haiku_footer_start -->\n**Haiku**\n<sub>🦀 $line</sub>\n<!-- haiku_footer_end -->\n";
+$body = (length $body ? "$body\n\n" : '') . footer($poem);
 run('gh', 'api', '--hostname', $host, '-X', 'PUT', $endpoint, '-f', "body=$body") or do { rmdir $lock; fail("Could not update the review at $url.") };
 print "Added the haiku to $url.\n";
 exit 0;
+
+sub footer {
+    # The phrases run together as one line, with a space kept only between Latin letters or digits.
+    my ($line, @rest) = split ' ', $_[0];
+    $line .= ($line =~ /[A-Za-z0-9]\z/ && /\A[A-Za-z0-9]/ ? ' ' : '') . $_ for @rest;
+    return "<!-- haiku_footer_start -->\n**Haiku**\n<sub>🦀 $line</sub>\n<!-- haiku_footer_end -->\n";
+}
 
 sub fail {
     print STDERR "append-haiku: $_[0]\n";

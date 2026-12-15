@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: pr-57
+description: canoypa/agent-plugins の PR 57 へのレビューに、poet が句を付ける
+tags: [poet]
+context:
+  scaffold_script: scaffold.sh

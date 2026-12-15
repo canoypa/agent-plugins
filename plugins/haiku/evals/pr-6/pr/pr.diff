@@ -1,0 +1,234 @@
+diff --git a/.claude-plugin/marketplace.json b/.claude-plugin/marketplace.json
+index 5fb5e85..2827ecd 100644
+--- a/.claude-plugin/marketplace.json
++++ b/.claude-plugin/marketplace.json
+@@ -9,6 +9,11 @@
+       "name": "meta",
+       "description": "Design, diagnose, and improve agent instruction files.",
+       "source": "./plugins/meta"
++    },
++    {
++      "name": "never-unsigned-commit",
++      "description": "Never push an unsigned commit.",
++      "source": "./plugins/never-unsigned-commit"
+     }
+   ]
+ }
+diff --git a/plugins/never-unsigned-commit/.claude-plugin/plugin.json b/plugins/never-unsigned-commit/.claude-plugin/plugin.json
+new file mode 120000
+index 0000000..4d1a686
+--- /dev/null
++++ b/plugins/never-unsigned-commit/.claude-plugin/plugin.json
+@@ -0,0 +1 @@
++../plugin.json
+\ No newline at end of file
+diff --git a/plugins/never-unsigned-commit/README.md b/plugins/never-unsigned-commit/README.md
+new file mode 100644
+index 0000000..b63266e
+--- /dev/null
++++ b/plugins/never-unsigned-commit/README.md
+@@ -0,0 +1,25 @@
++# NEVER UNSIGNED COMMIT
++
++Rejects pushes that contain unsigned commits.
++
++## What it does
++
++- A global Git `pre-push` hook checks commits you are about to push that are not yet on a remote and were committed by you. If any of them is unsigned, the push is rejected.
++- Inside Claude Code, a `PreToolUse` hook denies commands that would bypass the check: using `--no-gpg-sign`, disabling `commit.gpgsign`, running `git push --no-verify`, modifying `hook.never-unsigned-commit.*` or `hook.pre-push.enabled`, and replacing the global Git config.
++
++The `pre-push` hook checks that a signature (the `gpgsig` header) is present. It does not verify the signature, because verification requires each signer's key.
++
++## Setup
++
++```text
++/never-unsigned-commit:setup
++```
++
++This copies the hook to `~/.config/git/hooks/never-unsigned-commit/` and registers it in `~/.gitconfig` as `hook.never-unsigned-commit`, so it runs in every repository alongside the repository's own hooks. Run the setup once per machine, and again after updating the plugin. `/never-unsigned-commit:setup --uninstall` removes the hook.
++
++Requires Git with support for config-based hooks (`hook.<name>.command`) and Perl, with commit signing already configured (`commit.gpgsign = true`, `user.signingkey`).
++
++## Limitations
++
++- A user in a terminal can still push with `git push --no-verify`.
++- To require signed commits server-side, use a GitHub ruleset.
+diff --git a/plugins/never-unsigned-commit/git-hooks/pre-push b/plugins/never-unsigned-commit/git-hooks/pre-push
+new file mode 100755
+index 0000000..ee947e3
+--- /dev/null
++++ b/plugins/never-unsigned-commit/git-hooks/pre-push
+@@ -0,0 +1,32 @@
++#!/bin/sh
++# Reads "<local ref> <local sha> <remote ref> <remote sha>" lines from stdin.
++
++me=$(git config user.email || true)
++
++# Commits already on a remote, or committed by someone else, cannot be fixed by re-signing here.
++# %G? needs every signer's key (gpg.ssh.allowedSignersFile, a gpg keyring) and reports N without it,
++# so only the presence of a signature header is checked.
++unsigned=$(
++  while read -r local_ref local_sha remote_ref remote_sha; do
++    case $local_sha in (*[!0]*) git log --format='%H %ce' "$local_sha" --not --remotes ;; esac
++  done |
++    awk -v me="$me" '$2 == me && !seen[$1]++ { print $1 }' |
++    git cat-file --batch |
++    perl -e '
++      while (my $line = <STDIN>) {
++        my ($sha, undef, $size) = split " ", $line;
++        read STDIN, my $object, $size + 1;
++        my ($header, $message) = split /\n\n/, $object, 2;
++        next if $header =~ /^gpgsig/m;
++        printf "  %s %s\n", substr($sha, 0, 7), ($message // "") =~ /^(.*)/;
++      }'
++)
++
++[ -z "$unsigned" ] && exit 0
++
++cat >&2 <<EOF
++never-unsigned-commit: push rejected because these commits are not signed:
++$unsigned
++Every commit must be signed. To re-sign them: git rebase --exec 'git commit --amend --no-edit -S' <base>
++EOF
++exit 1
+diff --git a/plugins/never-unsigned-commit/hooks/guard b/plugins/never-unsigned-commit/hooks/guard
+new file mode 100755
+index 0000000..53d8a5c
+--- /dev/null
++++ b/plugins/never-unsigned-commit/hooks/guard
+@@ -0,0 +1,35 @@
++#!/usr/bin/perl
++# PreToolUse hook: denies Bash commands that would skip commit signing or the pre-push check.
++use strict;
++use warnings;
++use utf8;
++binmode STDOUT, ":encoding(UTF-8)";
++use JSON::PP;
++
++my $input = decode_json(do { local $/; <STDIN> });
++my $command = $input->{tool_input}{command} // '';
++
++my @rules = (
++    [qr/--no-gpg-sign\b/, '--no-gpg-sign'],
++    [qr/commit\.gpgsign\s*[= ]\s*["']?(?:false|no|off|0)\b/i, 'turning off commit.gpgsign'],
++    [qr/--unset(?:-all)?\s+commit\.gpgsign\b/i, 'unsetting commit.gpgsign'],
++    [qr/\bgit\b[^;&|]*\bpush\b[^;&|]*--no-verify\b/, 'git push --no-verify (skips the pre-push check)'],
++    [qr/hook\.never-unsigned-commit\./, 'touching hook.never-unsigned-commit.*'],
++    [qr/\bhook\.pre-push\.enabled\b/, 'hook.pre-push.enabled (turns off every pre-push hook)'],
++    # Replacing the global config file also drops hook.never-unsigned-commit.
++    [qr/\bGIT_CONFIG_(?:GLOBAL|NOSYSTEM)=/, 'replacing the git config files'],
++);
++
++for my $rule (@rules) {
++    my ($pattern, $what) = @$rule;
++    next unless $command =~ $pattern;
++    print JSON::PP->new->encode({
++        hookSpecificOutput => {
++            hookEventName => 'PreToolUse',
++            permissionDecision => 'deny',
++            permissionDecisionReason => "never-unsigned-commit: denied $what. Every commit must be signed.",
++        },
++    });
++    exit 0;
++}
++exit 0;
+diff --git a/plugins/never-unsigned-commit/hooks/hooks.json b/plugins/never-unsigned-commit/hooks/hooks.json
+new file mode 100644
+index 0000000..bb60cb2
+--- /dev/null
++++ b/plugins/never-unsigned-commit/hooks/hooks.json
+@@ -0,0 +1,15 @@
++{
++  "hooks": {
++    "PreToolUse": [
++      {
++        "matcher": "Bash",
++        "hooks": [
++          {
++            "type": "command",
++            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/guard\""
++          }
++        ]
++      }
++    ]
++  }
++}
+diff --git a/plugins/never-unsigned-commit/plugin.json b/plugins/never-unsigned-commit/plugin.json
+new file mode 100644
+index 0000000..ecfed87
+--- /dev/null
++++ b/plugins/never-unsigned-commit/plugin.json
+@@ -0,0 +1,5 @@
++{
++  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
++  "name": "never-unsigned-commit",
++  "description": "Never push an unsigned commit."
++}
+diff --git a/plugins/never-unsigned-commit/skills/setup/SKILL.md b/plugins/never-unsigned-commit/skills/setup/SKILL.md
+new file mode 100644
+index 0000000..187f8d8
+--- /dev/null
++++ b/plugins/never-unsigned-commit/skills/setup/SKILL.md
+@@ -0,0 +1,17 @@
++---
++name: setup
++description: 署名のないコミットの push を拒否する git hook を、ユーザーの全リポジトリに設定する（または解除する）。
++disable-model-invocation: true
++argument-hint: "[--uninstall]"
++allowed-tools: Bash(sh ${CLAUDE_SKILL_DIR}/scripts/install.sh) Bash(sh ${CLAUDE_SKILL_DIR}/scripts/install.sh *)
++---
++
++# never-unsigned-commit の設定
++
++`sh ${CLAUDE_SKILL_DIR}/scripts/install.sh $ARGUMENTS` を実行する。引数が無ければ pre-push hook を `~/.gitconfig` の `hook.never-unsigned-commit` に登録し、`--uninstall` なら解除する。どちらもユーザーのグローバルな git 設定を書き換えるが、このスキルを呼んだこと自体を実行の依頼として扱ってよい。それ以外の引数ではスクリプトが使い方を表示して失敗するので、その出力を伝える。
++
++登録には config-based hooks（`hook.<name>.command`）に対応した git が必要である。スクリプトは登録後に `git hook list pre-push` で確認し、見つからなければ失敗する。失敗したら出力をそのまま伝える。
++
++登録できたら、署名の設定がそろっているかを確認して伝える。`git config --global commit.gpgsign` が `true` で、`user.signingkey` が設定されていなければ、push はすべて失敗する。
++
++この hook は `git push --no-verify` で回避できる。Claude Code の中では同じプラグインの hook がその操作を拒否するが、人が端末で回避することは防げない。リポジトリ側で必ず強制するには、GitHub の ruleset で署名を必須にする。
+diff --git a/plugins/never-unsigned-commit/skills/setup/scripts/install.sh b/plugins/never-unsigned-commit/skills/setup/scripts/install.sh
+new file mode 100755
+index 0000000..aa8cfba
+--- /dev/null
++++ b/plugins/never-unsigned-commit/skills/setup/scripts/install.sh
+@@ -0,0 +1,39 @@
++#!/bin/sh
++# Usage: install.sh [--uninstall]
++set -eu
++
++name=never-unsigned-commit
++event=pre-push
++
++src=$(cd "$(dirname "$0")/../../../git-hooks" && pwd)
++# The plugin cache path changes on every update, so ~/.gitconfig points at a copy instead.
++dest=${XDG_CONFIG_HOME:-$HOME/.config}/git/hooks/$name
++
++case $#:${1:-} in
++  (0:) ;;
++  (1:--uninstall)
++    git config --global --remove-section "hook.$name" 2>/dev/null || true
++    if [ -d "$dest" ]; then
++      if command -v trash >/dev/null 2>&1; then trash "$dest"; else rm -r "$dest"; fi
++    fi
++    echo "removed hook.$name and $dest"
++    exit 0
++    ;;
++  (*)
++    echo "usage: install.sh [--uninstall]" >&2
++    exit 2
++    ;;
++esac
++
++mkdir -p "$dest"
++cp "$src"/* "$dest"/
++chmod +x "$dest"/*
++
++git config --global --replace-all "hook.$name.command" "$dest/$event"
++git config --global --replace-all "hook.$name.event" "$event"
++
++if ! git hook list "$event" 2>/dev/null | grep -qx "$name"; then
++  echo "error: git $(git --version | cut -d' ' -f3) does not list hook.$name; config-based hooks (hook.<name>.command) are required" >&2
++  exit 1
++fi
++echo "installed $dest/$event as hook.$name ($event)"
