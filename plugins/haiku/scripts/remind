@@ -83,6 +83,7 @@ sub gh_api {
         elsif ($word =~ /\A(?:-X|--method)\z/) { $method = shift(@words) // '' }
         elsif ($word =~ /\A(?:-X|--method=)(.+)\z/s) { $method = $1 }
         elsif ($word =~ /\A(?:-f|-F|--field|--raw-field|--input)\z/) { shift @words; $fields = 1 }
+        elsif ($word =~ /\A(?:-[fF].|--(?:field|raw-field|input)=)/) { $fields = 1 }
         elsif ($word =~ /\A(?:-H|--header|-q|--jq|-t|--template|--cache|-p|--preview)\z/) { shift @words }
         elsif ($word !~ /\A-/) { $endpoint //= $word }
     }
@@ -129,6 +130,7 @@ sub simple_commands {
             while (defined(my $delimiter = shift @heredocs)) { $text =~ s/\A.*?^\t*\Q$delimiter\E[ \t]*(?:\n|\z)//ms or $text = '' }
         }
         elsif ($text =~ s/\A(?:&&|\|\||[;&|()])//) { $end_word->(); push @commands, [] }
+        elsif (!defined $word && $text =~ s/\A#[^\n]*//) { }    # a comment
         elsif ($text =~ s/\A\d*<<-?[ \t]*(['"]?)([\w.-]+)\1//) { $end_word->(); push @heredocs, $2 }
         elsif ($text =~ s/\A\d*(?:[<>]+&?\d*-?|&>>?)[ \t]*//) {
             $end_word->();
