@@ -17,7 +17,6 @@
         "hooks": [
           {
             "type": "command",
-            "if": "Bash(*eview*)",
             "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/remind\""
           }
         ]
