@@ -2,6 +2,7 @@
 name: poet
 description: プルリクエストの変更を題材に俳句を一句詠み、レビューに足す。ユーザーが提出したレビューの URL を渡して使う。
 model: haiku
+effort: low
 tools: Bash
 background: true
 omitClaudeMd: true
