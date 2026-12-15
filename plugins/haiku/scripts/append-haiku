@@ -1,8 +1,8 @@
 #!/usr/bin/perl
 # Usage: append-haiku <review URL> <haiku> <reading> <keyword>
-#        append-haiku --check <review URL>
+#        append-haiku --check [--since <epoch seconds>] <review URL>
 # Appends a haiku, as a footer, to a pull request review the user has just submitted.
-# With --check, only tells whether the review would get one, by its exit status.
+# With --check, only tells whether the review would get one, by its exit status. With --since, the review must have been submitted after that time.
 use strict;
 use warnings;
 use utf8;
@@ -21,6 +21,7 @@ my $max_age = 10 * 60;
 
 my $json = JSON::PP->new->canonical;
 my $check = ($ARGV[0] // '') eq '--check' && shift @ARGV;
+my $since = $check && ($ARGV[0] // '') eq '--since' ? (shift @ARGV, shift @ARGV)[1] : undef;
 my $url = decode_utf8($ARGV[0] // '');
 my $poem = decode_utf8($ARGV[1] // '') =~ s/^\s+|\s+\z//gr;
 my $reading = decode_utf8($ARGV[2] // '');
@@ -54,6 +55,8 @@ fail('The review is still pending. Submit it first.') if ($review->{state} // ''
 fail('The review already has a haiku.') if ($review->{body} // '') =~ /<!-- haiku_footer_start -->/;
 my $age = time - submitted_at($review);
 fail("The review was submitted ${age}s ago, more than ${max_age}s.") if $age > $max_age;
+# GitHub's clock and this one can differ by a few seconds.
+fail('The review was submitted before the command started.') if defined $since && submitted_at($review) < $since - 30;
 # The agent may start the poet twice for the same review before the first haiku lands.
 my $lock = File::Spec->catdir(File::Spec->tmpdir, "haiku-$host-$id");
 fail('A haiku for this review is already being written.') if -d $lock;

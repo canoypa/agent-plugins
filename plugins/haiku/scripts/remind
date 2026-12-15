@@ -15,13 +15,22 @@ exit 0 if ($input->{agent_type} // '') eq 'haiku:poet';
 my $command = $input->{tool_input}{command} // '';
 exit 0 if $command !~ /\bgh\b/;
 my $append = abs_path(dirname(__FILE__)) . '/append-haiku';
+# guard noted when the command started. A review submitted before that was not made by this command.
+my $id = $input->{tool_use_id} // '';
+exit 0 if $id !~ /\A[\w-]+\z/;
+my $mark = File::Spec->catfile(File::Spec->tmpdir, "haiku-start-$id");
+open my $in, '<', $mark or exit 0;
+chomp(my $started = <$in> // '');
+close $in;
+unlink $mark;
+exit 0 if $started !~ /\A\d+\z/;
 
 chdir $input->{cwd} if defined $input->{cwd};
 my @segments = simple_commands($command);
 my (%seen, @reviews);
 for my $words (@segments) {
     my $url = submitted_review(@$words) or next;
-    push @reviews, $url if !$seen{$url}++ && succeeds($append, '--check', $url);
+    push @reviews, $url if !$seen{$url}++ && succeeds($append, '--check', '--since', $started, $url);
 }
 exit 0 if !@reviews;
 

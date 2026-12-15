@@ -25,6 +25,6 @@ Before the haiku is added, `check-haiku` checks it: plain text on one line, a 5-
 
 The subagent reads text that anyone can write into a pull request, so the plugin lets it run only its two scripts, `haiku-material` and `append-haiku`, and blocks any other command.
 
-Only your own review gets a haiku, and only within 10 minutes after you submit it.
+Only your own review gets a haiku, only if it was submitted after the command started, and only within 10 minutes. The haiku is written inside the session, so a review submitted just before the session ends may get none.
 
 Requires `gh` and Perl.
