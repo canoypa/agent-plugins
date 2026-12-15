@@ -1,0 +1,30 @@
+#!/bin/sh
+# Usage: haiku-material <review URL>
+# Prints what the poet agent writes a haiku from: seasonal word candidates for today,
+# and the title, description, changed files, and the start of the diff of the review's pull request.
+set -eu
+
+host=$(printf '%s\n' "$1" | sed -n 's|^https://\([^/]*\)/.*|\1|p')
+pr=$(printf '%s\n' "$1" | sed -n 's|^https://[^/]*/\([^/]*/[^/]*\)/pull/\([0-9]*\)#pullrequestreview-[0-9]*$|repos/\1/pulls/\2|p')
+if [ -z "$pr" ]; then
+  echo "haiku-material: not a review URL: $1" >&2
+  exit 1
+fi
+
+# Seasons change at the start of spring, summer, autumn, and winter in the traditional calendar.
+md=$(date +%m%d)
+if [ "$md" -ge 0204 ] && [ "$md" -lt 0506 ]; then season=spring
+elif [ "$md" -ge 0506 ] && [ "$md" -lt 0808 ]; then season=summer
+elif [ "$md" -ge 0808 ] && [ "$md" -lt 1107 ]; then season=autumn
+else season=winter
+fi
+# Without a fresh set of candidates each time, the model keeps picking the same word.
+printf '季語の候補: %s\n\n' "$(sort -R "$(dirname "$0")/kigo/$season.txt" | head -5 | paste -sd ',' - | sed 's/,/、/g')"
+
+gh api --hostname "$host" "$pr" --template '{{printf "タイトル: %s\n\n%s\n" .title (or .body "")}}'
+# GitHub refuses the diff of a very large pull request; the title and description are still enough.
+diff=$(gh api --hostname "$host" -H 'Accept: application/vnd.github.diff' "$pr" 2>/dev/null || true)
+printf '\n変更ファイル:\n'
+printf '%s\n' "$diff" | sed -n 's|^diff --git a/.* b/||p'
+printf '\n差分（先頭）:\n'
+printf '%s' "$diff" | perl -CS -0777 -ne 'print substr($_, 0, 8000), "\n"'

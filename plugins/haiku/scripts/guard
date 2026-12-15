@@ -1,0 +1,23 @@
+#!/usr/bin/perl
+# PreToolUse hook: lets the poet agent run haiku-material and append-haiku without a permission prompt, and nothing else.
+# The poet reads text that anyone can write into a pull request, so it must not run other commands.
+use strict;
+use warnings;
+use JSON::PP;
+
+my $input = decode_json(do { local $/; <STDIN> });
+exit 0 if ($input->{agent_type} // '') ne 'haiku:poet';
+my $command = $input->{tool_input}{command} // '';
+my $scripts = "$ENV{CLAUDE_PLUGIN_ROOT}/scripts";
+# One of the plugin's commands with every argument single-quoted, so the shell sees nothing else.
+my $allowed = $command =~ /\A[ \t]*("?)\Q$scripts\E\/(?:haiku-material|append-haiku)\1(?:[ \t]+'[^']*')+[ \t]*\z/;
+
+print encode_json({
+    hookSpecificOutput => {
+        hookEventName => 'PreToolUse',
+        permissionDecision => $allowed ? 'allow' : 'deny',
+        permissionDecisionReason => $allowed
+            ? 'The haiku plugin allows the poet agent to run its own commands.'
+            : "The poet agent may run only \"$scripts/haiku-material\" '<review URL>' and \"$scripts/append-haiku\" '<review URL>' '<haiku>'.",
+    },
+});

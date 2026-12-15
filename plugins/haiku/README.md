@@ -19,10 +19,12 @@ Claude Haiku writes the haiku from the pull request's title, description, and di
 
 ## How it works
 
-When your agent runs a shell command that mentions `review`, the plugin tells the agent how to add a haiku. If the command submitted a review, the agent runs `append-haiku` with the review's URL.
+When your agent runs a shell command that mentions `review`, the plugin tells the agent how to add a haiku. If the command submitted a review, the agent starts the plugin's `poet` subagent with the review's URL. The subagent runs on Claude Haiku in the background. It reads the pull request and adds the haiku to the review through the GitHub REST API.
+
+The subagent reads text that anyone can write into a pull request, so the plugin lets it run only its two scripts, `haiku-material` and `append-haiku`, and blocks any other command.
 
 Any command that submits a review works, such as `gh pr review`, `gh api`, or a `gh` extension.
 
 Only your own review gets a haiku, and only within 10 minutes after you submit it.
 
-Requires the `claude` CLI, `gh`, and Perl.
+Requires `gh` and Perl.

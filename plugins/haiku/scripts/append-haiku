@@ -1,51 +1,53 @@
 #!/usr/bin/perl
-# Usage: append-haiku <review URL>
-# Appends a haiku about the pull request, as a footer, to a review the user has just submitted.
+# Usage: append-haiku <review URL> <haiku>
+#        append-haiku --check <review URL>
+# Appends a haiku, as a footer, to a pull request review the user has just submitted.
+# With --check, only tells whether the review would get one, by its exit status.
 use strict;
 use warnings;
 use utf8;
 use open qw(:std :encoding(UTF-8));
 use Encode qw(decode_utf8 encode_utf8);
 use JSON::PP;
-use Cwd qw(abs_path);
-use File::Basename qw(dirname);
 use File::Spec;
-use File::Temp qw(tempfile);
-use POSIX qw(setsid _exit);
+use POSIX qw(_exit);
 use Time::Local qw(timegm);
 
 # A wrong URL must not edit an older review, so only a review submitted this recently gets a haiku.
 my $max_age = 10 * 60;
 
 my $json = JSON::PP->new->canonical;
-my $haiku_sh = abs_path(dirname(__FILE__)) . '/haiku.sh';
+my $check = ($ARGV[0] // '') eq '--check' && shift @ARGV;
 my $url = decode_utf8($ARGV[0] // '');
-my ($host, $repo, $number, $id) = $url =~ m{^https://([^/]+)/([^/]+/[^/]+)/pull/(\d+)#pullrequestreview-(\d+)\z}
-    or fail('Usage: append-haiku <review URL>, such as https://github.com/OWNER/REPO/pull/1#pullrequestreview-2');
+my $poem = join '', map { s/^\s+|\s+\z//gr } split /\n/, decode_utf8(join '', @ARGV[1 .. $#ARGV]);
+my ($host, $repo, $number, $id) = $url =~ m{^https://([^/]+)/([^/]+/[^/]+)/pull/(\d+)#pullrequestreview-(\d+)\z};
+fail('Usage: append-haiku <review URL> <haiku>, such as https://github.com/OWNER/REPO/pull/1#pullrequestreview-2')
+    if !defined $id || (!$check && $poem !~ /\S/);
 my $endpoint = "repos/$repo/pulls/$number/reviews/$id";
+# The poem is posted in the user's name, and its writer reads text anyone can put in a pull request.
+# Keep it to plain text that cannot mention, link, embed, or break the HTML footer.
+fail('The haiku must be one short line of plain text, without @ # [ ] ( ) < > & ! ` * _ | or links.')
+    if !$check && ($poem =~ m{[@#\[\]()<>&!`*_|]|://|www\.}i || length $poem > 40);
 
-my $review = review() or fail("Could not read the review at $url.");
-my $login = run('gh', 'api', '--hostname', $host, 'user', '--jq', '.login');
+my $text = run('gh', 'api', '--hostname', $host, $endpoint) or fail("Could not read the review at $url.");
+my $review = $json->decode($text);
+my $login = run('gh', 'api', '--hostname', $host, 'user', '--jq', '.login') or fail('Could not read the signed-in user.');
 fail('The review was written by someone else.') if ($review->{user}{login} // '') ne $login;
 fail('The review is still pending. Submit it first.') if ($review->{state} // '') eq 'PENDING';
-fail('The review already has a haiku.') if has_haiku($review);
+fail('The review already has a haiku.') if ($review->{body} // '') =~ /<!-- haiku_footer_start -->/;
 my $age = time - submitted_at($review);
 fail("The review was submitted ${age}s ago, more than ${max_age}s.") if $age > $max_age;
-
-# The agent may run this twice for the same review before the first haiku lands.
+# The agent may start the poet twice for the same review before the first haiku lands.
 my $lock = File::Spec->catdir(File::Spec->tmpdir, "haiku-$host-$id");
+fail('A haiku for this review is already being written.') if -d $lock;
+exit 0 if $check;
 mkdir $lock or fail('A haiku for this review is already being written.');
 
-print "Writing a haiku for $url. It is added to the review in the background.\n";
-detach();
-my $poem = haiku() or do { rmdir $lock; exit 1 };
-# The review may have been edited while the haiku was being written.
-$review = review() or do { rmdir $lock; exit 1 };
-exit 0 if has_haiku($review);
 my $body = ($review->{body} // '') =~ s/\s+\z//r;
 $body = (length $body ? "$body\n\n" : '')
-    . "<!-- haiku_footer_start -->\n**Haiku**\n<sub>$poem</sub>\n<!-- haiku_footer_end -->\n";
-run('gh', 'api', '--hostname', $host, '-X', 'PUT', $endpoint, '-f', "body=$body");
+    . "<!-- haiku_footer_start -->\n**Haiku**\n<sub>🦀 $poem</sub>\n<!-- haiku_footer_end -->\n";
+run('gh', 'api', '--hostname', $host, '-X', 'PUT', $endpoint, '-f', "body=$body") or do { rmdir $lock; fail("Could not update the review at $url.") };
+print "Added the haiku to $url.\n";
 exit 0;
 
 sub fail {
@@ -53,50 +55,16 @@ sub fail {
     exit 1;
 }
 
-sub review {
-    my $text = run('gh', 'api', '--hostname', $host, $endpoint) or return;
-    return $json->decode($text);
-}
-
-sub has_haiku { ($_[0]{body} // '') =~ /<!-- haiku_footer_start -->/ }
-
 sub submitted_at {
     my ($y, $m, $d, $H, $M, $S) = ($_[0]{submitted_at} // '') =~ /^(\d+)-(\d+)-(\d+)T(\d+):(\d+):(\d+)/ or return 0;
     return timegm($S, $M, $H, $d, $m - 1, $y);
 }
 
-# Composing takes a while; detach so the agent's command returns, and the haiku still lands when the session ends first.
-sub detach {
-    defined(my $pid = fork) or exit 1;
-    exit 0 if $pid;
-    setsid();
-    open STDIN, '<', File::Spec->devnull;
-    open STDOUT, '>', File::Spec->devnull;
-    open STDERR, '>', File::Spec->devnull;
-}
-
-# A haiku about the pull request on one line, or '' if none was written.
-sub haiku {
-    my $pr_url = "https://$host/$repo/pull/$number";
-    my $pr = $json->decode(run('gh', 'pr', 'view', $pr_url, '--json', 'title,body') || '{}');
-    my $diff = run('gh', 'pr', 'diff', $pr_url);
-    my $files = join "\n", $diff =~ m{^diff --git a/.+? b/(.+)$}mg;
-    my ($fh, $material) = tempfile(UNLINK => 1);
-    binmode $fh, ':encoding(UTF-8)';
-    print $fh "タイトル: ", $pr->{title} // '', "\n\n", $pr->{body} // '', "\n\n変更ファイル:\n$files\n\n差分（先頭）:\n",
-        substr($diff, 0, 8000), "\n";
-    close $fh;
-    return join '', map { s/^\s+|\s+\z//gr } split /\n/, run_with_stdin($material, $haiku_sh);
-}
-
-sub run { run_with_stdin(undef, @_) }
-
 # Runs a command and returns its stdout, or '' if it fails.
-sub run_with_stdin {
-    my ($stdin, @command) = @_;
+sub run {
+    my @command = @_;
     my $pid = open(my $out, '-|') // return '';
     if (!$pid) {
-        open STDIN, '<', $stdin or _exit(127) if defined $stdin;
         open STDERR, '>', File::Spec->devnull;
         my @argv = map { encode_utf8($_) } @command;
         exec { $argv[0] } @argv or _exit(127);
