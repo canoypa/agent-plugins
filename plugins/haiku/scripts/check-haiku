@@ -1,0 +1,77 @@
+#!/usr/bin/perl
+# Usage: check-haiku <haiku> <reading> <keyword>
+# Checks what a haiku must meet before it is posted, and prints each problem it finds.
+#   <haiku>    the three phrases, separated by spaces
+#   <reading>  the haiku in kana, with its three phrases separated by spaces
+#   <keyword>  the word in the haiku that names this pull request's change
+# HAIKU_MATERIAL names a file with the pull request's text; the keyword must appear in it.
+use strict;
+use warnings;
+use utf8;
+use open qw(:std :encoding(UTF-8));
+use Encode qw(decode_utf8);
+use Cwd qw(abs_path);
+use File::Basename qw(dirname);
+use JSON::PP;
+
+my $dir = dirname(abs_path(__FILE__));
+my ($poem, $reading, $keyword) = map { decode_utf8($_ // '') =~ s/^\s+|\s+\z//gr } @ARGV[0 .. 2];
+my @problems;
+
+# The poem is posted in the user's name, and its writer reads text anyone can put in a pull request.
+# Keep it to plain text that cannot mention, link, embed, or break the HTML footer.
+push @problems, 'The haiku must be one line of 40 characters or fewer.' if $poem eq '' || $poem =~ /\n/ || length $poem > 40;
+push @problems, 'The haiku must be plain text, without @ # [ ] ( ) < > & ! ` * _ | \' or links.'
+    if $poem =~ m{[@#\[\]()<>&!`*_|']|://|www\.}i;
+
+my @parts = split ' ', $poem;
+my @phrases = split ' ', $reading;
+if (@parts != 3) {
+    push @problems, 'The haiku must be three phrases separated by spaces, with no other spaces.';
+}
+if ($reading !~ /\A[\p{Hiragana}\p{Katakana}ー ]+\z/ || @phrases != 3) {
+    push @problems, 'The reading must be the haiku in kana, as three phrases separated by spaces.';
+}
+else {
+    # A small kana (ゃ, ァ, ...) joins the kana before it into one sound; っ, ー, and ん are a sound each.
+    my @sounds = map { length(s/[ぁぃぅぇぉゃゅょゎァィゥェォャュョヮ]//gr) } @phrases;
+    push @problems, "The reading has @sounds sounds in its phrases; it must have 5 7 5." if "@sounds" ne '5 7 5';
+    # Each phrase of the reading must read the same phrase of the haiku, so no word is cut across phrases.
+    for my $i (0 .. ($#parts < 2 ? $#parts : 2)) {
+        my $kana = hiragana($parts[$i] =~ s/[^\p{Hiragana}\p{Katakana}ー]//gr);
+        next if $kana eq '';
+        my $pattern = join '.*', map { quotemeta } split //, $kana;
+        push @problems, "Phrase @{[$i + 1]} of the reading does not read phrase @{[$i + 1]} of the haiku ($parts[$i])."
+            if hiragana($phrases[$i]) !~ /$pattern/;
+    }
+}
+
+# The first phrase is a seasonal word of today's season as written in the word list, with や after it if the word is short.
+# Other phrases are not searched, since one-character words such as 月 also sit inside ordinary words such as 今月.
+chomp(my $season = `"$dir/season"`);
+open my $fh, '<', "$dir/kigo/$season.txt" or die "check-haiku: no seasonal words for $season\n";
+my %words = map { $_ => 1 } grep { length } map { s/\s+\z//r } <$fh>;
+my $first = $parts[0] // '';
+push @problems, "The first phrase must be a seasonal word for $season, written as listed, with や after it if it is short."
+    if !$words{$first} && !($first =~ /\A(.+)や\z/ && $words{$1});
+
+# The keyword ties the haiku to this pull request.
+if (length $keyword < 2 || index($poem, $keyword) < 0) {
+    push @problems, 'The keyword must be a word of 2 or more characters that appears in the haiku as written.';
+}
+elsif (my $material = $ENV{HAIKU_MATERIAL}) {
+    open my $in, '<', $material or die "check-haiku: cannot read $material\n";
+    my $text = do { local $/; <$in> };
+    push @problems, "The keyword ($keyword) must appear in the pull request's title, description, or diff."
+        if index(lc $text, lc $keyword) < 0;
+}
+
+print "check-haiku: $_\n" for @problems;
+# The eval reads each attempt from this log, so it sees the last haiku even when the poet's own answer is lost.
+if (my $log = $ENV{HAIKU_LOG}) {
+    open my $out, '>>', $log or die "check-haiku: cannot write $log\n";
+    print $out JSON::PP->new->canonical->encode({ haiku => $poem, reading => $reading, keyword => $keyword, problems => \@problems }), "\n";
+}
+exit(@problems ? 1 : 0);
+
+sub hiragana { $_[0] =~ tr/ァ-ヶ/ぁ-ゖ/r }

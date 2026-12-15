@@ -11,6 +11,6 @@ print encode_json({
         additionalContext => join("\n",
             'The two commands you may run are:',
             qq{- "$scripts/haiku-material" '<review URL>'},
-            qq{- "$scripts/append-haiku" '<review URL>' '<haiku>'}),
+            qq{- "$scripts/append-haiku" '<review URL>' '<haiku>' '<reading>' '<keyword>'}),
     },
 });

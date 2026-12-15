@@ -1,0 +1,15 @@
+#!/bin/sh
+# Prints today's season: spring, summer, autumn, or winter. HAIKU_SEASON overrides it, as the eval does.
+set -eu
+
+if [ -n "${HAIKU_SEASON:-}" ]; then
+  echo "$HAIKU_SEASON"
+  exit 0
+fi
+# Seasons change at the start of spring, summer, autumn, and winter in the traditional calendar.
+md=$(date +%m%d)
+if [ "$md" -ge 0204 ] && [ "$md" -lt 0506 ]; then echo spring
+elif [ "$md" -ge 0506 ] && [ "$md" -lt 0808 ]; then echo summer
+elif [ "$md" -ge 0808 ] && [ "$md" -lt 1107 ]; then echo autumn
+else echo winter
+fi

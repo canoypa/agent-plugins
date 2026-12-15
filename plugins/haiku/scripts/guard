@@ -18,6 +18,6 @@ print encode_json({
         permissionDecision => $allowed ? 'allow' : 'deny',
         permissionDecisionReason => $allowed
             ? 'The haiku plugin allows the poet agent to run its own commands.'
-            : "The poet agent may run only \"$scripts/haiku-material\" '<review URL>' and \"$scripts/append-haiku\" '<review URL>' '<haiku>'.",
+            : "The poet agent may run only \"$scripts/haiku-material\" '<review URL>' and \"$scripts/append-haiku\" '<review URL>' '<haiku>' '<reading>' '<keyword>'.",
     },
 });

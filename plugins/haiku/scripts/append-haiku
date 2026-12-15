@@ -1,5 +1,5 @@
 #!/usr/bin/perl
-# Usage: append-haiku <review URL> <haiku>
+# Usage: append-haiku <review URL> <haiku> <reading> <keyword>
 #        append-haiku --check <review URL>
 # Appends a haiku, as a footer, to a pull request review the user has just submitted.
 # With --check, only tells whether the review would get one, by its exit status.
@@ -9,7 +9,10 @@ use utf8;
 use open qw(:std :encoding(UTF-8));
 use Encode qw(decode_utf8 encode_utf8);
 use JSON::PP;
+use Cwd qw(abs_path);
+use File::Basename qw(dirname);
 use File::Spec;
+use File::Temp qw(tempfile);
 use POSIX qw(_exit);
 use Time::Local qw(timegm);
 
@@ -19,15 +22,29 @@ my $max_age = 10 * 60;
 my $json = JSON::PP->new->canonical;
 my $check = ($ARGV[0] // '') eq '--check' && shift @ARGV;
 my $url = decode_utf8($ARGV[0] // '');
-my $poem = join '', map { s/^\s+|\s+\z//gr } split /\n/, decode_utf8(join '', @ARGV[1 .. $#ARGV]);
+my $poem = decode_utf8($ARGV[1] // '') =~ s/^\s+|\s+\z//gr;
+my $reading = decode_utf8($ARGV[2] // '');
+my $keyword = decode_utf8($ARGV[3] // '');
 my ($host, $repo, $number, $id) = $url =~ m{^https://([^/]+)/([^/]+/[^/]+)/pull/(\d+)#pullrequestreview-(\d+)\z};
-fail('Usage: append-haiku <review URL> <haiku>, such as https://github.com/OWNER/REPO/pull/1#pullrequestreview-2')
+fail('Usage: append-haiku <review URL> <haiku> <reading> <keyword>, such as https://github.com/OWNER/REPO/pull/1#pullrequestreview-2')
     if !defined $id || (!$check && $poem !~ /\S/);
 my $endpoint = "repos/$repo/pulls/$number/reviews/$id";
-# The poem is posted in the user's name, and its writer reads text anyone can put in a pull request.
-# Keep it to plain text that cannot mention, link, embed, or break the HTML footer.
-fail('The haiku must be one short line of plain text, without @ # [ ] ( ) < > & ! ` * _ | or links.')
-    if !$check && ($poem =~ m{[@#\[\]()<>&!`*_|]|://|www\.}i || length $poem > 40);
+if (!$check) {
+    # check-haiku prints each problem, so the poet can fix the haiku and try again.
+    # It looks for the keyword in the same text the poet read.
+    my $scripts = dirname(abs_path(__FILE__));
+    my $text = do { local $ENV{HAIKU_TEXT_ONLY} = 1; run("$scripts/haiku-material", $url) };
+    fail("Could not read the pull request of $url.") if $text eq '';
+    my ($fh, $material) = tempfile(UNLINK => 1);
+    binmode $fh, ':encoding(UTF-8)';
+    print $fh $text;
+    close $fh;
+    local $ENV{HAIKU_MATERIAL} = $material;
+    my @command = map { encode_utf8($_) } "$scripts/check-haiku", $poem, $reading, $keyword;
+    system { $command[0] } @command;
+    fail('Fix the haiku and run append-haiku again.') if $? >> 8 == 1;
+    fail('Could not check the haiku.') if $?;
+}
 
 my $text = run('gh', 'api', '--hostname', $host, $endpoint) or fail("Could not read the review at $url.");
 my $review = $json->decode($text);
@@ -43,9 +60,12 @@ fail('A haiku for this review is already being written.') if -d $lock;
 exit 0 if $check;
 mkdir $lock or fail('A haiku for this review is already being written.');
 
+# The phrases run together as one line, with a space kept only between Latin letters or digits.
+my ($line, @rest) = split ' ', $poem;
+$line .= ($line =~ /[A-Za-z0-9]\z/ && /\A[A-Za-z0-9]/ ? ' ' : '') . $_ for @rest;
 my $body = ($review->{body} // '') =~ s/\s+\z//r;
 $body = (length $body ? "$body\n\n" : '')
-    . "<!-- haiku_footer_start -->\n**Haiku**\n<sub>🦀 $poem</sub>\n<!-- haiku_footer_end -->\n";
+    . "<!-- haiku_footer_start -->\n**Haiku**\n<sub>🦀 $line</sub>\n<!-- haiku_footer_end -->\n";
 run('gh', 'api', '--hostname', $host, '-X', 'PUT', $endpoint, '-f', "body=$body") or do { rmdir $lock; fail("Could not update the review at $url.") };
 print "Added the haiku to $url.\n";
 exit 0;
