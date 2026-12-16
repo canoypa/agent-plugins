@@ -1,7 +1,8 @@
 #!/usr/bin/perl
 # Usage: append-haiku <review URL> <haiku>
 # Appends a haiku, as a footer, to a pull request review the user has just submitted.
-# With EVAL_HAIKU_OFFLINE set to a directory, writes the footer to its review.md instead of GitHub, for the plugin's evals.
+# With EVAL_HAIKU_OFFLINE set to a directory, writes the footer to its review.md instead of GitHub, and the haiku as given to its haiku.txt,
+# for the plugin's evals.
 use strict;
 use warnings;
 use utf8;
@@ -30,6 +31,9 @@ my $footer = footer($poem);
 if (my $offline = $ENV{EVAL_HAIKU_OFFLINE}) {
     open my $out, '>', "$offline/review.md" or fail("Could not write $offline/review.md.");
     print $out $footer;
+    close $out;
+    open $out, '>', "$offline/haiku.txt" or fail("Could not write $offline/haiku.txt.");
+    print $out "$poem\n";
     close $out;
     print "Added the haiku to $url.\n";
     exit 0;

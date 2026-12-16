@@ -1,5 +1,5 @@
 ---
-allowed_tools: [Read]
+allowed_tools: [Read, Agent]
 max_turns: 20
 timeout_seconds: 600
 runs: 2

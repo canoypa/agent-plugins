@@ -32,7 +32,7 @@
     },
     {
       "name": "haiku",
-      "description": "Adds a \"haiku\" to every review you submit.",
+      "description": "Claude Haiku writes a \"haiku\" for every review you submit.",
       "source": "./plugins/haiku"
     },
     {

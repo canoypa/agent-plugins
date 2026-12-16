@@ -1,5 +1,5 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "haiku",
-  "description": "Adds a \"haiku\" to every review you submit."
+  "description": "Claude Haiku writes a \"haiku\" for every review you submit."
 }

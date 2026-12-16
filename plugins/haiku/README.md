@@ -1,10 +1,10 @@
 # haiku
 
-Adds a "haiku" to every review you submit. 🦀
+Claude Haiku writes a "haiku" for every review you submit. 🦀
 
 ## What it does
 
-When your agent posts a pull request review for you, it adds a haiku about the change to the end of the review:
+When your agent posts a pull request review for you, a haiku about the change is added to the end of the review:
 
 ```markdown
 LGTM
@@ -19,8 +19,10 @@ The haiku is about the change, never about the people, and never mocks, blames, 
 
 ## How it works
 
-After your agent runs `gh pr review`, or a `gh api` request to a pull request's reviews, the plugin asks the agent to write a haiku about the pull request and add it with `append-haiku`.
+After your agent runs `gh pr review`, or a `gh api` request to a pull request's reviews, the plugin asks the agent to start its `poet` subagent with the pull request's title and what it changes. The subagent runs on Claude Haiku and returns the haiku, and the agent adds it with `append-haiku`.
 
-`append-haiku` adds the haiku only as plain text on one line, without mentions, links, or Markdown, because it is posted in your name and may echo text that anyone can write into a pull request. It adds the haiku only to your own submitted review, within 10 minutes after you submit it, if the review has a body and no haiku yet.
+The subagent gets only what the agent tells it about the change, and does not read the pull request itself, so it is not given text that anyone can write into a pull request.
+
+`append-haiku` adds the haiku only as plain text on one line, without mentions, links, or Markdown, because it is posted in your name. It adds the haiku only to your own submitted review, within 10 minutes after you submit it, if the review has a body and no haiku yet.
 
 Requires `gh` and Perl.
