@@ -1,6 +1,6 @@
 schema_version: "1.1"
 name: pr-98
-description: canoypa/agent-plugins の PR 98 へのレビューに、poet が句を付ける
-tags: [poet]
+description: 依存の claude を上げる PR へのレビューを出したあと、句が足される
+tags: [haiku]
 context:
   scaffold_script: scaffold.sh

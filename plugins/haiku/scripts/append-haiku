@@ -1,83 +1,53 @@
 #!/usr/bin/perl
-# Usage: append-haiku <review URL> <haiku> <reading> <keyword>
-#        append-haiku --check [--since <epoch seconds>] <review URL>
+# Usage: append-haiku <review URL> <haiku>
 # Appends a haiku, as a footer, to a pull request review the user has just submitted.
-# With --check, only tells whether the review would get one, by its exit status. With --since, the review must have been submitted after that time.
-# With EVAL_HAIKU_OFFLINE set to a directory, writes the footer to its review.md instead of GitHub, and the haiku and its reading
-# to its haiku.txt, for the plugin's evals.
+# With EVAL_HAIKU_OFFLINE set to a directory, writes the footer to its review.md instead of GitHub, for the plugin's evals.
 use strict;
 use warnings;
 use utf8;
 use open qw(:std :encoding(UTF-8));
 use Encode qw(decode_utf8 encode_utf8);
 use JSON::PP;
-use Cwd qw(abs_path);
-use File::Basename qw(dirname);
 use File::Spec;
-use File::Temp qw(tempfile);
 use POSIX qw(_exit);
 use Time::Local qw(timegm);
 
 # A wrong URL must not edit an older review, so only a review submitted this recently gets a haiku.
 my $max_age = 10 * 60;
 
-my $json = JSON::PP->new->canonical;
-my $check = ($ARGV[0] // '') eq '--check' && shift @ARGV;
-my $since = $check && ($ARGV[0] // '') eq '--since' ? (shift @ARGV, shift @ARGV)[1] : undef;
 my $url = decode_utf8($ARGV[0] // '');
 my $poem = decode_utf8($ARGV[1] // '') =~ s/^\s+|\s+\z//gr;
-my $reading = decode_utf8($ARGV[2] // '');
-my $keyword = decode_utf8($ARGV[3] // '');
 my ($host, $repo, $number, $id) = $url =~ m{^https://([^/]+)/([^/]+/[^/]+)/pull/(\d+)#pullrequestreview-(\d+)\z};
-fail('Usage: append-haiku <review URL> <haiku> <reading> <keyword>, such as https://github.com/OWNER/REPO/pull/1#pullrequestreview-2')
-    if !defined $id || (!$check && $poem !~ /\S/);
-my $endpoint = "repos/$repo/pulls/$number/reviews/$id";
-if (!$check) {
-    # check-haiku prints each problem, so the poet can fix the haiku and try again.
-    # It looks for the keyword in the same text the poet read.
-    my $scripts = dirname(abs_path(__FILE__));
-    my $text = do { local $ENV{HAIKU_TEXT_ONLY} = 1; run("$scripts/haiku-material", $url) };
-    fail("Could not read the pull request of $url.") if $text eq '';
-    my ($fh, $material) = tempfile(UNLINK => 1);
-    binmode $fh, ':encoding(UTF-8)';
-    print $fh $text;
-    close $fh;
-    local $ENV{HAIKU_MATERIAL} = $material;
-    my @command = map { encode_utf8($_) } "$scripts/check-haiku", $poem, $reading, $keyword;
-    system { $command[0] } @command;
-    fail('Fix the haiku and run append-haiku again.') if $? >> 8 == 1;
-    fail('Could not check the haiku.') if $?;
-    if (my $offline = $ENV{EVAL_HAIKU_OFFLINE}) {
-        open my $out, '>', "$offline/review.md" or fail("Could not write $offline/review.md.");
-        print $out footer($poem);
-        close $out;
-        open $out, '>', "$offline/haiku.txt" or fail("Could not write $offline/haiku.txt.");
-        print $out "$poem\n$reading\n";
-        close $out;
-        print "Added the haiku to $url.\n";
-        exit 0;
-    }
+fail("Usage: append-haiku <review URL> <haiku>, such as https://github.com/OWNER/REPO/pull/1#pullrequestreview-2 '冬椿 型のエラーを 一つ消す'")
+    if !defined $id || $poem eq '';
+# The haiku is posted in the user's name and may echo text that anyone can write into a pull request.
+# Keep it to plain text that cannot mention, link, format, or break the footer.
+fail('The haiku must be one line of 40 characters or fewer.') if $poem =~ /\n/ || length $poem > 40;
+fail("The haiku must be plain text, without \@ # [ ] ( ) < > & ! ` * _ ~ | : \$ \\ ' or links.")
+    if $poem =~ m{[\@#\[\]()<>&!`*_~|:\$\\']|www\.}i;
+my $footer = footer($poem);
+
+if (my $offline = $ENV{EVAL_HAIKU_OFFLINE}) {
+    open my $out, '>', "$offline/review.md" or fail("Could not write $offline/review.md.");
+    print $out $footer;
+    close $out;
+    print "Added the haiku to $url.\n";
+    exit 0;
 }
 
+my $endpoint = "repos/$repo/pulls/$number/reviews/$id";
 my $text = run('gh', 'api', '--hostname', $host, $endpoint) or fail("Could not read the review at $url.");
-my $review = $json->decode($text);
+my $review = JSON::PP->new->decode($text);
 my $login = run('gh', 'api', '--hostname', $host, 'user', '--jq', '.login') or fail('Could not read the signed-in user.');
 fail('The review was written by someone else.') if ($review->{user}{login} // '') ne $login;
 fail('The review is still pending. Submit it first.') if ($review->{state} // '') eq 'PENDING';
-fail('The review already has a haiku.') if ($review->{body} // '') =~ /<!-- haiku_footer_start -->/;
+my $body = ($review->{body} // '') =~ s/\s+\z//r;
+# GitHub refuses to edit a review that was submitted without a body.
+fail('The review has no body, and GitHub does not let one be added, so it gets no haiku.') if $body eq '';
+fail('The review already has a haiku.') if $body =~ /<!-- haiku_footer_start -->/;
 my $age = time - submitted_at($review);
 fail("The review was submitted ${age}s ago, more than ${max_age}s.") if $age > $max_age;
-# GitHub's clock and this one can differ by a few seconds.
-fail('The review was submitted before the command started.') if defined $since && submitted_at($review) < $since - 30;
-# The agent may start the poet twice for the same review before the first haiku lands.
-my $lock = File::Spec->catdir(File::Spec->tmpdir, "haiku-$host-$id");
-fail('A haiku for this review is already being written.') if -d $lock;
-exit 0 if $check;
-mkdir $lock or fail('A haiku for this review is already being written.');
-
-my $body = ($review->{body} // '') =~ s/\s+\z//r;
-$body = (length $body ? "$body\n\n" : '') . footer($poem);
-run('gh', 'api', '--hostname', $host, '-X', 'PUT', $endpoint, '-f', "body=$body") or do { rmdir $lock; fail("Could not update the review at $url.") };
+run('gh', 'api', '--hostname', $host, '-X', 'PUT', $endpoint, '-f', "body=$body\n\n$footer") or fail("Could not update the review at $url.");
 print "Added the haiku to $url.\n";
 exit 0;
 

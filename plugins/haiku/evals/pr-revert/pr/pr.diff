@@ -1,0 +1,11 @@
+diff --git a/plugins/never-meaningless-branch-name/git-hooks/pre-push b/plugins/never-meaningless-branch-name/git-hooks/pre-push
+index 3b1c2d4..9a8e7f6 100755
+--- a/plugins/never-meaningless-branch-name/git-hooks/pre-push
++++ b/plugins/never-meaningless-branch-name/git-hooks/pre-push
+@@ -12,7 +12,7 @@ while read -r local_ref local_sha remote_ref remote_sha; do
+   branch=${remote_ref#refs/heads/}
+-  if printf '%s\n' "$branch" | grep -Eq '^(claude|codex|copilot)/[a-z0-9]{6,}$|.*'; then
++  if printf '%s\n' "$branch" | grep -Eq '^(claude|codex|copilot)/[a-z0-9]{6,}$'; then
+     echo "pre-push: $branch looks auto-generated. Rename it before pushing." >&2
+     exit 1
+   fi
