@@ -4,7 +4,8 @@
   "enabledManagers": ["mise", "github-actions"],
   "packageRules": [
     {
-      "description": "依存は CI で使う道具だけで、CI がその版で通れば足りるので、major 以外は自動マージする",
+      "description": "minor・patch・digest 更新の自動マージ",
+      // 依存は CI で使う道具（claude と action）だけで、配布するプラグインには入らない。新しい版で CI が通れば入れてよい
       "matchUpdateTypes": ["minor", "patch", "digest"],
       "automerge": true
     }
