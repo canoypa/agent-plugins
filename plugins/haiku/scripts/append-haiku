@@ -1,8 +1,7 @@
 #!/usr/bin/perl
 # Usage: append-haiku <review URL> <haiku>
 # Appends a haiku, as a footer, to a pull request review the user has just submitted.
-# With EVAL_HAIKU_OFFLINE set to a directory, writes the footer to its review.md instead of GitHub, and the haiku as given to its haiku.txt,
-# for the plugin's evals.
+# With EVAL_HAIKU_OFFLINE set to a directory, writes the footer to its review.md instead of GitHub, for the plugin's evals.
 use strict;
 use warnings;
 use utf8;
@@ -18,22 +17,21 @@ my $max_age = 10 * 60;
 
 my $url = decode_utf8($ARGV[0] // '');
 my $poem = decode_utf8($ARGV[1] // '') =~ s/^\s+|\s+\z//gr;
+# A haiku is written without spaces. Keep a space only between Latin letters or digits, as in a name such as gh pr.
+$poem =~ s/\s+(?![A-Za-z0-9])|(?<![A-Za-z0-9])\s+//g;
 my ($host, $repo, $number, $id) = $url =~ m{^https://([^/]+)/([^/]+/[^/]+)/pull/(\d+)#pullrequestreview-(\d+)\z};
-fail("Usage: append-haiku <review URL> <haiku>, such as https://github.com/OWNER/REPO/pull/1#pullrequestreview-2 '冬椿 型のエラーを 一つ消す'")
+fail("Usage: append-haiku <review URL> <haiku>, such as https://github.com/OWNER/REPO/pull/1#pullrequestreview-2 '冬椿型のエラーを一つ消す'")
     if !defined $id || $poem eq '';
 # The haiku is posted in the user's name and may echo text that anyone can write into a pull request.
 # Keep it to plain text that cannot mention, link, format, or break the footer.
 fail('The haiku must be one line of 40 characters or fewer.') if $poem =~ /\n/ || length $poem > 40;
 fail("The haiku must be plain text, without \@ # [ ] ( ) < > & ! ` * _ ~ | : \$ \\ ' or links.")
     if $poem =~ m{[\@#\[\]()<>&!`*_~|:\$\\']|www\.}i;
-my $footer = footer($poem);
+my $footer = "<!-- haiku_footer_start -->\n**Haiku**\n<sub>🦀 $poem</sub>\n<!-- haiku_footer_end -->\n";
 
 if (my $offline = $ENV{EVAL_HAIKU_OFFLINE}) {
     open my $out, '>', "$offline/review.md" or fail("Could not write $offline/review.md.");
     print $out $footer;
-    close $out;
-    open $out, '>', "$offline/haiku.txt" or fail("Could not write $offline/haiku.txt.");
-    print $out "$poem\n";
     close $out;
     print "Added the haiku to $url.\n";
     exit 0;
@@ -54,13 +52,6 @@ fail("The review was submitted ${age}s ago, more than ${max_age}s.") if $age > $
 run('gh', 'api', '--hostname', $host, '-X', 'PUT', $endpoint, '-f', "body=$body\n\n$footer") or fail("Could not update the review at $url.");
 print "Added the haiku to $url.\n";
 exit 0;
-
-sub footer {
-    # The phrases run together as one line, with a space kept only between Latin letters or digits.
-    my ($line, @rest) = split ' ', $_[0];
-    $line .= ($line =~ /[A-Za-z0-9]\z/ && /\A[A-Za-z0-9]/ ? ' ' : '') . $_ for @rest;
-    return "<!-- haiku_footer_start -->\n**Haiku**\n<sub>🦀 $line</sub>\n<!-- haiku_footer_end -->\n";
-}
 
 sub fail {
     print STDERR "append-haiku: $_[0]\n";
