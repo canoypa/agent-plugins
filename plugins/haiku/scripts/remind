@@ -1,5 +1,6 @@
 #!/usr/bin/perl
-# PostToolUse hook: after `gh pr review`, or a `gh api` request to a pull request's reviews, tells the agent how to add a haiku.
+# PostToolUse hook: after `gh pr review`, or a `gh api` request to a pull request's reviews (REST or GraphQL), tells the agent how to add a haiku.
+# The hook's if filter is case-sensitive, so it matches *eview* to catch GraphQL's submitPullRequestReview too.
 use strict;
 use warnings;
 use JSON::PP;
@@ -8,7 +9,7 @@ use File::Basename qw(dirname);
 
 my $input = decode_json(do { local $/; <STDIN> });
 my $command = $input->{tool_input}{command} // '';
-exit 0 if $command !~ m{\bgh\s+pr\s+review\b|\bgh\s+api\b.*/reviews\b}s || index($command, 'append-haiku') >= 0;
+exit 0 if $command !~ m{\bgh\s+pr\s+review\b|\bgh\s+api\b.*(?:/reviews\b|\b(?:add|submit)PullRequestReview\b)}s || index($command, 'append-haiku') >= 0;
 my $append = abs_path(dirname(__FILE__)) . '/append-haiku';
 
 print encode_json({
