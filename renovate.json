@@ -1,17 +1,11 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": [
-    "config:recommended",
-    ":semanticCommitTypeAll(chore)",
-    ":configMigration"
-  ],
+  "extends": ["github>canoypa/renovate-config"],
   "enabledManagers": ["mise", "github-actions"],
-  "labels": ["dependencies"],
   "packageRules": [
     {
-      "description": "パッチ・SHAダイジェスト更新の自動マージ",
-      "matchUpdateTypes": ["patch", "digest"],
-      "minimumReleaseAge": "3 days",
+      "description": "依存は CI で使う道具だけで、CI がその版で通れば足りるので、major 以外は自動マージする",
+      "matchUpdateTypes": ["minor", "patch", "digest"],
       "automerge": true
     }
   ]
