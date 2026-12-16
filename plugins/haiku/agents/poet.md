@@ -2,7 +2,7 @@
 name: poet
 description: プルリクエストの変更を題材に、レビューに載せる俳句を一句詠む。プルリクエストのタイトルと変更の要点、今日の日付を渡して使う。
 model: haiku
-tools: TodoWrite
+tools: Read
 omitClaudeMd: true
 ---
 
