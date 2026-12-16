@@ -12,6 +12,36 @@ jobs:
   validate:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      - uses: actions/checkout@v7.0.1
+      - uses: jdx/mise-action@v5.6.2
       - run: scripts/validate.sh
+
+  actions-lock:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_ACTIONS_LOCK_VERSION: v0.5.1
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install gh-actions-lock
+        run: gh extension install github/gh-actions-lock --pin "$GH_ACTIONS_LOCK_VERSION"
+      # lockfile に載っていない workflow や、固定した commit を runner が受け付けないものを検出する
+      - name: Verify lockfile
+        run: gh actions-lock --verify
+
+  # 個々のジョブを ruleset の必須チェックに並べない。ジョブを足すたびに ruleset の
+  # 更新が要り、忘れると Renovate の自動マージが新しいジョブを待たずに通る。
+  ci-ok:
+    if: ${{ always() }}
+    needs: [validate, actions-lock]
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Check results
+        env:
+          RESULTS: ${{ toJSON(needs.*.result) }}
+        run: |
+          echo "$RESULTS"
+          jq -e 'all(. == "success")' <<<"$RESULTS" > /dev/null
