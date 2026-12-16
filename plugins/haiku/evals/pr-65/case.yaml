@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: pr-65
+description: github-autolinks の日本語の不具合を直す PR へのレビューを出したあと、句が足される
+tags: [haiku]
+context:
+  scaffold_script: scaffold.sh
