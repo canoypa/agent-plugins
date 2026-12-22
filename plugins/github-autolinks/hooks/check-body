@@ -250,7 +250,9 @@ for my $key (@keys[@new]) {
     close $fh;
 }
 
-my $next = "If this is what you intend, run the same command again. Otherwise, edit the text and post it.";
+# Without the condition, the agent takes a hash that is not a link for one that can't be, and posts the text as it is.
+my $next = "GitHub links the hash of a pushed commit only right after a space, a line break, ( or [.\n\n"
+    . "If this is what you intend, run the same command again. Otherwise, edit the text and post it.";
 my @shown;
 for my $post (@posts[@new]) {
     my ($html, $error) = render(@$post);
