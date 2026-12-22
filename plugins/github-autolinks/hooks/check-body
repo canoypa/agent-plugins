@@ -43,7 +43,13 @@ sub current_repo {
     chdir $cwd or return '';
     my $url = `gh repo view --json url --jq .url 2>/dev/null` // '';
     chomp $url;
-    return $url =~ s{^https://}{}r;
+    return $url;
+}
+
+# Splits [host/]owner/repo, or the repository's HTTPS or SSH URL, into the host, if any, and owner/repo.
+sub split_repo {
+    my $repo = shift =~ s{^\w+://}{}r =~ s{^[^/@]*@}{}r =~ s{^([^/:]+):(?!\d+/)}{$1/}r =~ s{(?:\.git)?/?\z}{}r;
+    return $repo =~ m{^(?:([^/]+)/)?([^/]+/[^/]+)\z} ? ($1, $2) : (undef, $repo);
 }
 
 sub flag_values {
@@ -131,7 +137,7 @@ sub parse {
     return @commands;
 }
 
-# Each post is [repository, text]. The repository starts with the host when it is not on github.com.
+# Each post is [host, repository, text].
 my @posts;
 
 if ($tool eq 'Bash') {
@@ -139,12 +145,13 @@ if ($tool eq 'Bash') {
     exit 0 unless $src =~ /\bgh\b/;
     pos($src) = 0;
     my %seen;
+    my %env = map { $_ => $ENV{$_} } qw(GH_HOST GH_REPO);
     for my $command (parse()) {
         my @words = @{ $command->{words} };
         # Only a gh that runs counts. This hook runs before the permission check, so "echo gh ... -F file" must not get the file read and sent.
         my ($gh) = grep { $words[$_] !~ /^(?:\w+=.*|then|do|else|if|while|until|!|\{|time|env|command|exec)\z/s } 0 .. $#words;
         undef $gh if defined $gh && $words[$gh] !~ m{(?:^|/)gh\z};
-        my ($env_host) = map { /^GH_HOST=(.*)/s ? $1 : () } @words[0 .. ($gh // 0) - 1];
+        /^(GH_HOST|GH_REPO)=(.*)/s and $env{$1} = $2 for @words[0 .. ($gh // @words) - 1];
         $cwd = File::Spec->rel2abs($words[1] =~ s{^~(?=/|\z)}{$ENV{HOME}}r, $cwd) if $words[0] eq 'cd' && defined $words[1];
         my %before = %seen;
         $seen{$_} = 1 for @words;
@@ -176,28 +183,27 @@ if ($tool eq 'Bash') {
             push @texts, map { $file->($_) } flag_values(\@words, qw(-F --body-file));
         }
         next unless @texts || $unreadable;
-        my ($repo) = $sub eq 'api'
+        my ($name) = $sub eq 'api'
             ? map { m#^/?repos/([^/{]+/[^/{]+)/# ? $1 : () } @words
-            : (flag_values(\@words, qw(-R --repo)), map { m#^https://([\w.-]+/[\w.-]+/[\w.-]+)/(?:issues|pull)/\d+# ? $1 : () } @words);
-        $repo //= current_repo();
-        my ($host) = ($sub eq 'api' ? flag_values(\@words, '--hostname') : (), $env_host // ());
-        $repo = "$host/$repo" if $host && $repo !~ m{/.*/};
-        $unreadable //= 'a shell expansion' if grep { /\0/ } $repo, @texts;
-        push @posts, map { [$repo, $_] } @texts;
+            : (flag_values(\@words, qw(-R --repo)), map { m#^(https://[^/]+/[^/]+/[^/]+)/(?:issues|pull)/\d+# ? $1 : () } @words);
+        my ($host, $repo) = split_repo($name // $env{GH_REPO} // current_repo());
+        ($host) = (flag_values(\@words, '--hostname'), $env{GH_HOST}) if $sub eq 'api';
+        $host //= $env{GH_HOST} // 'github.com';
+        $unreadable //= 'a shell expansion' if grep { /\0/ } $host, $repo, @texts;
+        push @posts, map { [$host, $repo, $_] } @texts;
     }
 } elsif ($tool =~ /github/i) {
-    my $repo = defined $args->{owner} && defined $args->{repo} ? "$args->{owner}/$args->{repo}" : current_repo();
-    push @posts, map { [$repo, $_] } grep { defined && !ref } @$args{qw(body comment commit_message)};
+    my ($host, $repo) = split_repo(defined $args->{owner} && defined $args->{repo} ? "$args->{owner}/$args->{repo}" : current_repo());
+    push @posts, map { [$host // 'github.com', $repo, $_] } grep { defined && !ref } @$args{qw(body comment commit_message)};
 } else {
     exit 0;
 }
 
 deny("github-autolinks: Can't read the text from " . $unreadable =~ s/\0/\$.../gr . " before the command runs, so it can't show how GitHub renders it. "
     . "Run gh in a command of its own, with the literal text in --body or a heredoc quoted as <<'EOF', or with --body-file and a file that is already written.") if $unreadable;
-@posts = grep { $_->[1] =~ /\S/ } map { [$_->[0], $_->[1] =~ s/\s+\z//r] } @posts;
+$_->[2] =~ s/\s+\z// for @posts;
+@posts = grep { $_->[2] ne '' } @posts;
 exit 0 unless @posts;
-
-$_->[0] =~ s{^(?:https://)?github\.com/}{} for @posts;
 
 # A text that was shown once passes the next time; the record is removed so the following post is shown again.
 require Digest::SHA;
@@ -217,7 +223,7 @@ for my $key (@keys[@new]) {
 my $next = "If this is what you intend, run the same command again. Otherwise, edit the text and post it.";
 my @shown;
 for my $post (@posts[@new]) {
-    my ($html, $error) = render(reverse @$post);
+    my ($html, $error) = render(@$post);
     deny("github-autolinks: Couldn't render the text with GitHub ($error), so it can't show which parts become links. "
         . "Check the text yourself. Running the same command again posts it.") unless defined $html;
     push @shown, mark($html);
@@ -225,7 +231,7 @@ for my $post (@posts[@new]) {
 my %count;
 $count{$_}++ for map { @{ $_->[1] } } @shown;
 my @kinds = grep { $count{$_} } 'mention', 'issue or pull request reference', 'commit', 'other link';
-my %repos = map { $_->[0] ? ($_->[0] => 1) : () } @posts[@new];
+my %repos = map { $_->[1] ? ($_->[1] => 1) : () } @posts[@new];
 my $where = %repos ? ' in ' . join(' and ', sort keys %repos) : '';
 deny(join "\n\n", !@kinds
     ? ("github-autolinks: Nothing in this text becomes a link on GitHub$where. It renders as:", (map { $_->[0] } @shown), $next)
@@ -240,15 +246,15 @@ deny(join "\n\n", !@kinds
 # Renders with POST /markdown, through gh so that its sign-in raises the rate limit, or without signing in.
 # Text for another host goes to that host only, and only if gh is signed in to it: a command must not choose where the text is sent.
 sub render {
-    my ($text, $context) = @_;
+    my ($host, $context, $text) = @_;
     require IPC::Open3;
-    my $host = $context =~ s{^([^/]+)/(?=[^/]+/)}{} ? $1 : $ENV{GH_HOST};
-    return (undef, "gh is not signed in to $host") if $host && system("gh auth token --hostname \Q$host\E >/dev/null 2>&1") != 0;
+    my $public = lc $host eq 'github.com';
+    return (undef, "gh is not signed in to $host") if !$public && system("gh auth token --hostname \Q$host\E >/dev/null 2>&1") != 0;
     my $request = JSON::PP->new->utf8->encode({ text => $text, mode => 'gfm', ($context ? (context => $context) : ()) });
     my $error = 'neither gh nor curl could run';
     local $SIG{PIPE} = 'IGNORE'; # gh without a sign-in exits before it reads the request.
-    for my $cmd (['gh', 'api', 'markdown', '--input', '-', '--include', $host ? ('--hostname', $host) : ()],
-                 $host ? () : ['curl', '-sS', '-i', '--suppress-connect-headers', '--max-time', '10', '-X', 'POST', '-H', 'Content-Type: application/json', '--data-binary', '@-', 'https://api.github.com/markdown']) {
+    for my $cmd (['gh', 'api', 'markdown', '--input', '-', '--include', '--hostname', $host],
+                 !$public ? () : ['curl', '-sS', '-i', '--suppress-connect-headers', '--max-time', '10', '-X', 'POST', '-H', 'Content-Type: application/json', '--data-binary', '@-', 'https://api.github.com/markdown']) {
         my ($in, $out);
         my $pid = eval { IPC::Open3::open3($in, $out, undef, @$cmd) } or next;
         binmode $in; print $in $request; close $in;
