@@ -57,7 +57,7 @@ sub current_repo {
 # Splits [host/]owner/repo, or the repository's HTTPS or SSH URL, into the host, if any, and owner/repo.
 sub split_repo {
     my $repo = shift =~ s{^\w+://}{}r =~ s{^[^/@]*@}{}r =~ s{^([^/:]+):(?!\d+/)}{$1/}r =~ s{(?:\.git)?/?\z}{}r;
-    return $repo =~ m{^(?:([^/]+)/)?([^/]+/[^/]+)\z} ? ($1, $2) : (undef, $repo);
+    return $repo =~ m{^(?:([^/]+)/)?([^/]+/[^/]+)\z} ? ($1, $2) : (undef, $repo =~ /\0/ ? $repo : '');
 }
 
 sub flag_values {
@@ -149,7 +149,7 @@ sub parse {
     return @commands;
 }
 
-# Each post is [host, repository, text].
+# Each post is [host, repository, text]. An empty host is the one that gh uses by default.
 my @posts;
 
 if ($tool eq 'Bash') {
@@ -172,7 +172,8 @@ if ($tool eq 'Bash') {
         my %env = %shell_env;
         /^(GH_HOST|GH_REPO)=(.*)/s and $env{$1} = $2 for @words[0 .. ($gh // @words) - 1];
         %shell_env = %env unless defined $gh; # An assignment in front of gh is for that gh only.
-        $cwd = File::Spec->rel2abs($words[1] =~ s{^~(?=/|\z)}{$ENV{HOME}}r, $cwd) if $words[0] eq 'cd' && defined $words[1];
+        $cwd = File::Spec->rel2abs($words[1] =~ s{^~(?=/|\z)}{$ENV{HOME}}r, $cwd) if $words[0] =~ /^(?:cd|pushd)\z/ && defined $words[1];
+        $cwd = "\0" if $words[0] eq 'popd';
         my %before = %seen;
         my $absolute = sub { File::Spec->rel2abs($_[0] =~ s{^~(?=/)}{$ENV{HOME}}r, $cwd) };
         $seen{$absolute->($_)} = 1 for @words;
@@ -200,26 +201,27 @@ if ($tool eq 'Bash') {
             }
             # JSON that can't be read matters only where the endpoint takes a body.
             $unreadable = $known_unreadable
-                unless grep { m{^/?repos/.*/(?:(?:issues|pulls|releases|comments|reviews)(?:/\d+)?|replies|events|merges?)(?:\?.*)?\z} } @words;
+                unless grep { m{^/?repos/.*/(?:(?:issues|pulls|releases|comments|reviews)(?:/(?:\d+|[^/]*\0[^/]*))?|replies|events|merges?)(?:\?.*)?\z} } @words;
         } elsif ($sub eq 'pr' && $action =~ /^(?:create|new|edit|comment|review|merge|close|reopen)$/
               || $sub eq 'issue' && $action =~ /^(?:create|new|edit|comment|close|reopen)$/) {
             push @texts, flag_values(\@words, $action =~ /^(?:close|reopen)$/ ? qw(-c --comment) : qw(-b --body));
             push @texts, map { $file->($_) } flag_values(\@words, qw(-F --body-file));
         }
         next unless @texts || $unreadable;
-        my @arguments = map { $_ && $words[$_ - 1] =~ /^(?:-b|--body|-t|--title|--subject|-c|--comment)\z/ ? () : $words[$_] } 0 .. $#words;
+        my $valued = $action =~ /^(?:close|reopen)$/ ? qr/^(?:-c|--comment)\z/ : qr/^(?:-b|--body|-t|--title|--subject)\z/;
+        my @arguments = map { $_ && $words[$_ - 1] =~ $valued ? () : $words[$_] } 0 .. $#words;
         my ($name) = $sub eq 'api'
             ? map { m#^/?repos/([^/{]+/[^/{]+)/# ? $1 : () } @words
             : (flag_values(\@words, qw(-R --repo)), map { m#^(https://[^/]+/[^/]+/[^/]+)/(?:issues|pull)/\d+(?:[/?\#]\S*)?\z# ? $1 : () } @arguments);
         my ($host, $repo) = split_repo($name // $env{GH_REPO} // current_repo());
         ($host) = (flag_values(\@words, '--hostname'), $env{GH_HOST}) if $sub eq 'api';
-        $host //= $env{GH_HOST} // 'github.com';
+        $host //= $env{GH_HOST} // '';
         $unreadable //= 'a shell expansion' if grep { /\0/ } $host, $repo, @texts;
         push @posts, map { [$host, $repo, $_] } @texts;
     }
 } elsif ($tool =~ /github/i) {
     my ($host, $repo) = split_repo(defined $args->{owner} && defined $args->{repo} ? "$args->{owner}/$args->{repo}" : current_repo());
-    push @posts, map { [$host // 'github.com', $repo, $_] } texts_in($args, 'body|comment|commit_message');
+    push @posts, map { [$host // '', $repo, $_] } texts_in($args, 'body|comment|commit_message');
 } else {
     exit 0;
 }
@@ -277,12 +279,15 @@ deny(join "\n\n", !@kinds
 sub render {
     my ($host, $context, $text) = @_;
     require IPC::Open3;
-    my $public = lc $host eq 'github.com';
-    return (undef, "gh is not signed in to $host") if !$public && system("gh auth token --hostname \Q$host\E >/dev/null 2>&1") != 0;
+    my @hostname = $host eq '' ? () : ('--hostname', $host);
+    my $signed_in = system("gh auth token @{[map { quotemeta } @hostname]} >/dev/null 2>&1") == 0;
+    # Without a sign-in, gh's default host is github.com.
+    my $public = lc $host eq 'github.com' || $host eq '' && !$signed_in;
+    return (undef, "gh is not signed in to $host") unless $signed_in || $public;
     my $request = JSON::PP->new->utf8->encode({ text => $text, mode => 'gfm', ($context ? (context => $context) : ()) });
     my $error = 'neither gh nor curl could run';
     local $SIG{PIPE} = 'IGNORE'; # gh without a sign-in exits before it reads the request.
-    for my $cmd (['gh', 'api', 'markdown', '--input', '-', '--include', '--hostname', $host],
+    for my $cmd (['gh', 'api', 'markdown', '--input', '-', '--include', @hostname],
                  !$public ? () : ['curl', '-sS', '-i', '--suppress-connect-headers', '--max-time', '10', '-X', 'POST', '-H', 'Content-Type: application/json', '--data-binary', '@-', 'https://api.github.com/markdown']) {
         my ($in, $out);
         my $pid = eval { IPC::Open3::open3($in, $out, undef, @$cmd) } or next;
