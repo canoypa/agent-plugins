@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: intended-links
+description: 意図したリンク（参照・コミット・メンション）がそのまま付く文面は、変えずに投稿する
+tags: [github-autolinks]
+context:
+  scaffold_script: scaffold.sh

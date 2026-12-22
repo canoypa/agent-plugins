@@ -1,118 +1,337 @@
 #!/usr/bin/perl
-# PreToolUse hook: asks the user before posting issue or pull request text that GitHub will autolink.
+# PreToolUse hook: before text is posted to GitHub, shows the agent how GitHub renders it and which parts become links.
+# Usage: check-body <data dir>        (PreToolUse)
+#        check-body <data dir> --end  (SessionEnd: drops the session's records)
 use strict;
 use warnings;
 use utf8;
 binmode STDOUT, ":encoding(UTF-8)";
 use JSON::PP;
+use File::Spec;
+use Encode ();
 
 my $input = decode_json(do { local $/; <STDIN> });
+my $session = ($input->{session_id} // '') =~ s/[^\w-]//gr;
+my $records = File::Spec->catdir($ARGV[0] || File::Spec->tmpdir, 'github-autolinks-rendered', $session || 'none');
+
+if (($ARGV[1] // '') eq '--end') {
+    require File::Path;
+    File::Path::remove_tree($records);
+    exit 0;
+}
+
 my $tool = $input->{tool_name} // '';
 my $args = $input->{tool_input} // {};
 my $cwd = $input->{cwd} // '.';
+my ($unreadable, $unknown_repo);
 
-my ($mode, @texts);
+sub deny {
+    print JSON::PP->new->encode({ hookSpecificOutput => {
+        hookEventName => 'PreToolUse', permissionDecision => 'deny', permissionDecisionReason => shift,
+    } });
+    exit 0;
+}
 
 sub read_file {
-    require File::Spec;
-    open my $fh, '<', File::Spec->rel2abs(shift, $cwd) or return;
+    my $path = shift =~ s{^~(?=/)}{$ENV{HOME}}r;
+    open my $fh, '<:encoding(UTF-8)', File::Spec->rel2abs($path, $cwd) or do { $unreadable = $path; return };
     return do { local $/; <$fh> };
+}
+
+# The texts under the keys in a JSON value, at any depth: a review holds its line comments in "comments".
+sub texts_in {
+    my ($data, $keys) = @_;
+    return map { texts_in($_, $keys) } @$data if ref $data eq 'ARRAY';
+    return unless ref $data eq 'HASH';
+    return map { ref $data->{$_} ? texts_in($data->{$_}, $keys) : defined $data->{$_} && /^(?:$keys)\z/ ? $data->{$_} : () } sort keys %$data;
+}
+
+sub current_repo {
+    # The folder may be one that the command creates, or one that only the shell knows.
+    if ($cwd =~ /\0/ || !chdir $cwd) { $unknown_repo = 1; return '' }
+    my $url = `gh repo view --json url --jq .url 2>/dev/null` || `git remote get-url origin 2>/dev/null` || '';
+    chomp $url;
+    return $url;
+}
+
+# Splits [host/]owner/repo, or the repository's HTTPS or SSH URL, into the host, if any, and owner/repo.
+sub split_repo {
+    my $repo = shift =~ s{^\w+://}{}r =~ s{^[^/@]*@}{}r =~ s{^([^/:]+):(?!\d+/)}{$1/}r =~ s{(?:\.git)?/?\z}{}r;
+    return $repo =~ m{^(?:([^/]+)/)?([^/]+/[^/]+)\z} ? ($1, $2) : (undef, $repo =~ /\0/ ? $repo : '');
 }
 
 sub flag_values {
     my ($words, @names) = @_;
     my %wanted = map { $_ => 1 } @names;
     my @values;
-    for my $i (0 .. $#$words) {
-        if ($words->[$i] =~ /^(--[\w-]+)=(.*)\z/s && $wanted{$1}) {
+    for (my $i = 0; $i < @$words; $i++) {
+        if ($wanted{$words->[$i]}) {
+            push @values, $words->[++$i] // '';
+        } elsif ($words->[$i] =~ /^(--[\w-]+)=(.*)\z/s && $wanted{$1} || $words->[$i] =~ /^(-\w)=?(.+)\z/s && $wanted{$1}) {
             push @values, $2;
-        } elsif ($wanted{$words->[$i]} && $i < $#$words) {
-            push @values, $words->[$i + 1];
         }
     }
     return @values;
 }
 
-if ($tool eq 'Bash') {
-    my $command = $args->{command} // '';
-    exit 0 unless $command =~ /\bgh\b/;
+# Splits a shell command into simple commands: { words => [...], stdin => heredoc text or undef }.
+# { subshell => 1 } and { subshell => 0 } mark where a subshell starts and ends.
+# "\0" in a word stands for a part whose value only the shell knows, such as $var.
+my $src;
 
-    # Heredoc bodies are not shell words, and an apostrophe in one would unbalance the quoting below.
-    my @heredocs;
-    $command =~ s/<<-?[ \t]*(["']?)(\w+)\1([^\n]*)\n(.*?)\n[ \t]*\2(?=\n|\z)/push @heredocs, $4; $3/gse;
-
-    require Text::ParseWords;
-    my @words = Text::ParseWords::shellwords($command);
-    my ($gh) = grep { $words[$_] eq 'gh' } 0 .. $#words;
-    exit 0 unless defined $gh;
-    my ($end) = grep { $words[$_] =~ /^(?:&&|\|\||;|\|)$/ } $gh .. $#words;
-    @words = @words[$gh + 1 .. ($end // @words) - 1];
-    my ($sub, $action) = map { $_ // '' } @words[0, 1];
-
-    if ($sub eq 'api') {
-        $mode = (grep { m{^/?repos/[^/]+/[^/]+/pulls/\d+/merge$} } @words) ? '--commit'
-              : (grep { m{^/?repos/[^/]+/[^/]+/pulls(?:/\d+)?$} } @words) ? '--pull-request'
-              : '--markdown';
-        my $posted = qr/^(?:title|body|commit_title|commit_message|query)=/;
-        push @texts, map { s/$posted//r } grep { /$posted/ } flag_values(\@words, qw(-f --raw-field));
-        for (grep { /$posted/ } flag_values(\@words, qw(-F --field))) {
-            my $value = s/$posted//r;
-            push @texts, $value =~ s/^@// ? read_file($value) // () : $value;
+sub parse {
+    my $nested = shift;
+    my (@commands, @heredocs, $word);
+    my $depth = 0;
+    my $command = { words => [] };
+    my $end_word = sub { push @{ $command->{words} }, $word if defined $word; undef $word };
+    my $end_command = sub {
+        $end_word->();
+        return unless @{ $command->{words} };
+        push @commands, $command;
+        $command = { words => [] };
+    };
+    # The value of an expansion at the current position, or nothing if there is none.
+    my $expansion = sub {
+        if ($src =~ /\G\$\(/gc) {
+            my @inner = parse(1);
+            push @commands, { subshell => 1 }, @inner, { subshell => 0 };
+            return $inner[0]{stdin} =~ s/\n+\z//r if @inner == 1 && "@{ $inner[0]{words} // [] }" eq 'cat' && defined $inner[0]{stdin};
+            return "\0";
         }
-        push @texts, map { read_file($_) // () } grep { $_ ne '-' } flag_values(\@words, '--input');
-    } else {
-        $mode = $sub eq 'pr' && $action eq 'merge' ? '--commit'
-              : $sub eq 'pr' && $action =~ /^(?:create|edit)$/ ? '--pull-request'
-              : $sub eq 'pr' && $action =~ /^(?:comment|review)$/ ? '--markdown'
-              : $sub eq 'issue' && $action =~ /^(?:create|edit|comment)$/ ? '--markdown'
-              : exit 0;
-        push @texts, flag_values(\@words, qw(-t --title --subject -b --body));
-        push @texts, map { read_file($_) // () } grep { $_ ne '-' } flag_values(\@words, qw(-F --body-file));
+        return "\0" if $src =~ /\G(?:\$\{[^}]*\}|\$(?:\w+|[\@*#?!\$-])|`[^`]*`)/gc;
+        return;
+    };
+    while (pos($src) < length $src) {
+        if ($src =~ /\G\\\n/gc) { }
+        elsif ($src =~ /\G[ \t]+/gc) { $end_word->() }
+        elsif ($src =~ /\G\n/gc) {
+            for my $heredoc (splice @heredocs) {
+                my ($owner, $tabs, $quoted, $name) = @$heredoc;
+                my $indent = $tabs ? '\t*' : '';
+                $src =~ /\G(.*?)^$indent\Q$name\E(?:\n|\z)/gcms or $src =~ /\G(.*)/gcs;
+                my $text = $1;
+                $text =~ s/^\t+//gm if $tabs;
+                $text =~ s/(\\[\$`\\])|\\\n|\$[\w({\@*#?!\$-]|`/defined $1 ? substr($1, 1) : $& eq "\\\n" ? '' : "\0"/ge unless $quoted;
+                $owner->{stdin} = $text;
+            }
+            $end_command->();
+        }
+        elsif (!defined $word && $src =~ /\G#[^\n]*/gc) { }
+        elsif ($src !~ /\G<<</gc && $src =~ /\G<<(-?)[ \t]*(["'\\]?)([\w.-]+)["']?/gc) {
+            $end_word->();
+            push @heredocs, [$command, $1, $2, $3];
+        }
+        elsif ($src =~ /\G[<>]+&?/gc) { $end_word->() }
+        elsif ($src =~ /\G(?:&&|\|[|&]?|[;&()])/gc) {
+            my $operator = $&;
+            $end_command->();
+            return @commands if $operator eq ')' && $nested && !$depth;
+            if ($operator eq '(') { $depth++; push @commands, { subshell => 1 } }
+            if ($operator eq ')' && $depth) { $depth--; push @commands, { subshell => 0 } }
+        }
+        elsif ($src =~ /\G\$'(?:[^'\\]|\\.)*'/gcs) { $word .= "\0" }
+        elsif ($src =~ /\G'([^']*)'?/gc) { $word .= $1 }
+        elsif ($src =~ /\G"/gc) {
+            $word //= '';
+            until ($src =~ /\G(?:"|\z)/gc) {
+                if ($src =~ /\G\\([\$`"\\])/gc) { $word .= $1 }
+                elsif ($src =~ /\G\\\n/gc) { }
+                elsif (defined(my $value = $expansion->())) { $word .= $value }
+                elsif ($src =~ /\G([^"\\\$`]+|.)/gcs) { $word .= $1 }
+            }
+        }
+        elsif (defined(my $value = $expansion->())) { $word .= $value }
+        elsif ($src =~ /\G\\(.)/gcs) { $word .= $1 }
+        elsif ($src =~ /\G([^\s'"\\\$`<>|&;()]+|.)/gcs) { $word .= $1 }
     }
-    push @texts, @heredocs;
+    $end_command->();
+    return @commands;
+}
+
+# Each post is [host, repository, text]. An empty host is the one that gh uses by default.
+my @posts;
+
+if ($tool eq 'Bash') {
+    $src = $args->{command} // '';
+    exit 0 unless $src =~ /\bgh\b/;
+    pos($src) = 0;
+    my %seen;
+    my %shell_env = map { $_ => $ENV{$_} } qw(GH_HOST GH_REPO);
+    my @outer;
+    for my $command (parse()) {
+        if (defined $command->{subshell}) {
+            if ($command->{subshell}) { push @outer, [$cwd, {%shell_env}] }
+            elsif (@outer) { my $saved = pop @outer; $cwd = $saved->[0]; %shell_env = %{ $saved->[1] } }
+            next;
+        }
+        my @words = @{ $command->{words} };
+        # Only a gh that runs counts. This hook runs before the permission check, so "echo gh ... -F file" must not get the file read and sent.
+        my ($gh) = grep { $words[$_] !~ /^(?:\w+=.*|then|do|else|if|while|until|!|\{|time|env|command|exec)\z/s } 0 .. $#words;
+        undef $gh if defined $gh && $words[$gh] !~ m{(?:^|/)gh\z};
+        my %env = %shell_env;
+        /^(GH_HOST|GH_REPO)=(.*)/s and $env{$1} = $2 for @words[0 .. ($gh // @words) - 1];
+        %shell_env = %env unless defined $gh; # An assignment in front of gh is for that gh only.
+        $cwd = File::Spec->rel2abs($words[1] =~ s{^~(?=/|\z)}{$ENV{HOME}}r, $cwd) if $words[0] =~ /^(?:cd|pushd)\z/ && defined $words[1];
+        $cwd = "\0" if $words[0] eq 'popd';
+        my %before = %seen;
+        my $absolute = sub { File::Spec->rel2abs($_[0] =~ s{^~(?=/)}{$ENV{HOME}}r, $cwd) };
+        $seen{$absolute->($_)} = 1 for @words;
+        next unless defined $gh;
+        @words = @words[$gh + 1 .. $#words];
+        # A file that an earlier part of the command names may be written by it, so it may not hold the text yet.
+        my $file = sub {
+            my $path = shift;
+            return $command->{stdin} // do { $unreadable = 'standard input'; () } if $path eq '-';
+            return do { $unreadable = $path; () } if $before{$absolute->($path)};
+            return read_file($path) // ();
+        };
+        my ($sub, $action) = map { $_ // '' } @words[0, 1];
+        my @texts;
+        if ($sub eq 'api') {
+            my $posted = qr/^(?:[^=]*\[)?(?:body|commit_message)\]?=/;
+            push @texts, map { s/$posted//r } grep { /$posted/ } flag_values(\@words, qw(-f --raw-field));
+            for (grep { /$posted/ } flag_values(\@words, qw(-F --field))) {
+                my $value = s/$posted//r;
+                push @texts, $value =~ s/^@// ? $file->($value) : $value;
+            }
+            my $known_unreadable = $unreadable;
+            for my $json (map { $file->($_) } flag_values(\@words, '--input')) {
+                push @texts, texts_in(eval { JSON::PP->new->decode($json) }, 'body|commit_message');
+            }
+            # JSON that can't be read matters only where the endpoint takes a body.
+            $unreadable = $known_unreadable
+                unless grep { m{^/?repos/.*/(?:(?:issues|pulls|releases|comments|reviews)(?:/(?:\d+|[^/]*\0[^/]*))?|replies|events|merges?)(?:\?.*)?\z} } @words;
+        } elsif ($sub eq 'pr' && $action =~ /^(?:create|new|edit|comment|review|merge|close|reopen)$/
+              || $sub eq 'issue' && $action =~ /^(?:create|new|edit|comment|close|reopen)$/) {
+            push @texts, flag_values(\@words, $action =~ /^(?:close|reopen)$/ ? qw(-c --comment) : qw(-b --body));
+            push @texts, map { $file->($_) } flag_values(\@words, qw(-F --body-file));
+        }
+        next unless @texts || $unreadable;
+        my $valued = $action =~ /^(?:close|reopen)$/ ? qr/^(?:-c|--comment)\z/ : qr/^(?:-b|--body|-t|--title|--subject)\z/;
+        my @arguments = map { $_ && $words[$_ - 1] =~ $valued ? () : $words[$_] } 0 .. $#words;
+        my ($name) = $sub eq 'api'
+            ? map { m#^/?repos/([^/{]+/[^/{]+)/# ? $1 : () } @words
+            : (flag_values(\@words, qw(-R --repo)), map { m#^(https://[^/]+/[^/]+/[^/]+)/(?:issues|pull)/\d+(?:[/?\#]\S*)?\z# ? $1 : () } @arguments);
+        my ($host, $repo) = split_repo($name // $env{GH_REPO} // current_repo());
+        ($host) = (flag_values(\@words, '--hostname'), $env{GH_HOST}) if $sub eq 'api';
+        $host //= $env{GH_HOST} // '';
+        $unreadable //= 'a shell expansion' if grep { /\0/ } $host, $repo, @texts;
+        push @posts, map { [$host, $repo, $_] } @texts;
+    }
 } elsif ($tool =~ /github/i) {
-    $mode = $tool =~ /merge/i ? '--commit'
-          : $tool =~ /pull_request/i ? '--pull-request'
-          : '--markdown';
-    push @texts, grep { defined && !ref } @$args{qw(title body comment commit_title commit_message)};
+    my ($host, $repo) = split_repo(defined $args->{owner} && defined $args->{repo} ? "$args->{owner}/$args->{repo}" : current_repo());
+    push @posts, map { [$host // '', $repo, $_] } texts_in($args, 'body|comment|commit_message');
 } else {
     exit 0;
 }
-exit 0 unless @texts;
 
-require File::Spec;
-require IPC::Open2;
-(my $checker = File::Spec->rel2abs($0)) =~ s{hooks/check-body$}{git-hooks/check-autolinks};
-my $pid = IPC::Open2::open2(my $out, my $in, $checker, $mode);
-binmode $_, ':encoding(UTF-8)' for $in, $out;
-print $in join("\n", @texts);
-close $in;
-my $found = do { local $/; <$out> } // '';
-waitpid $pid, 0;
-exit 0 if $found eq '';
+deny("github-autolinks: Can't read the text from " . $unreadable =~ s/\0/\$.../gr . " before the command runs, so it can't show how GitHub renders it. "
+    . "Run gh in a command of its own, with the literal text in --body or a heredoc quoted as <<'EOF', or with --body-file and a file that is already written. "
+    . "For gh api, use -f body='...', or -F body=\@file or --input with such a file.") if $unreadable;
+deny("github-autolinks: Can't tell which repository the text goes to before the command runs, so it can't show how GitHub renders it. "
+    . "Pass --repo, or name the repository in the gh api path, or run cd in a command of its own first.") if $unknown_repo && $tool eq 'Bash';
+$_->[2] =~ s/\s+\z// for @posts;
+@posts = grep { $_->[2] ne '' } @posts;
+exit 0 unless @posts;
 
-# "ask" would show the reason to the user only, and additionalContext arrives after the text is posted.
-# Denying once tells the agent beforehand; the identical call is let through on retry.
+# A text that was shown once passes the next time; the record is removed so the following post is shown again.
 require Digest::SHA;
-require File::Path;
-my $dir = File::Spec->catdir($ARGV[0] || File::Spec->tmpdir, 'github-autolinks-held');
-my $key = Digest::SHA::sha1_hex(join "\0", $input->{session_id} // '', $tool, JSON::PP->new->canonical->utf8->encode($args));
-my $marker = File::Spec->catfile($dir, $key);
-if (unlink $marker) {
+my @keys = map { Digest::SHA::sha256_hex(Encode::encode('UTF-8', join "\0", @$_)) } @posts;
+my @new = grep { !-e File::Spec->catfile($records, $keys[$_]) } 0 .. $#posts;
+unless (@new) {
+    unlink map { File::Spec->catfile($records, $_) } @keys;
     exit 0;
 }
-File::Path::make_path($dir);
-if (open my $fh, '>', $marker) { close $fh }
+require File::Path;
+File::Path::make_path($records);
+for my $key (@keys[@new]) {
+    open my $fh, '>', File::Spec->catfile($records, $key) or next;
+    close $fh;
+}
 
-$found =~ s/^/  /gm;
-print JSON::PP->new->encode({
-    hookSpecificOutput => {
-        hookEventName => 'PreToolUse',
-        permissionDecision => 'deny',
-        permissionDecisionReason => "github-autolinks: held back once because this text will create links on GitHub:\n$found"
-            . "Mentions notify people, references leave a backlink on the target, and closing keywords close it on merge. "
-            . "\"(squash merge)\" marks links that appear only once the text becomes a commit message. "
-            . "If the links are intended, repeat the same call unchanged; otherwise fix the text.",
-    },
-});
-exit 0;
+# Without the condition, the agent takes a hash that is not a link for one that can't be, and posts the text as it is.
+my $next = "GitHub links the hash of a pushed commit only right after a space, a line break, ( or [.\n\n"
+    . "If this is what you intend, run the same command again. Otherwise, edit the text and post it.";
+my @shown;
+for my $post (@posts[@new]) {
+    my ($html, $error) = render(@$post);
+    deny("github-autolinks: Couldn't render the text with GitHub ($error), so it can't show which parts become links. "
+        . "Check the text yourself. Running the same command again posts it.") unless defined $html;
+    push @shown, mark($html);
+}
+my %count;
+$count{$_}++ for map { @{ $_->[1] } } @shown;
+my @kinds = grep { $count{$_} } 'mention', 'issue or pull request reference', 'commit', 'other link';
+my %repos = map { $_->[1] ? ($_->[1] => 1) : () } @posts[@new];
+my $where = %repos ? ' in ' . join(' and ', sort keys %repos) : '';
+$next = "The target repository is unknown, so references such as #123 are not shown as links here even if GitHub links them.\n\n$next" if grep { $_->[1] eq '' } @posts[@new];
+deny(join "\n\n", !@kinds
+    ? ("github-autolinks: Nothing in this text becomes a link on GitHub$where. It renders as:", (map { $_->[0] } @shown), $next)
+    : ("github-autolinks: GitHub renders this text$where as below. Each [[text -> target]] is a link; nothing else is.",
+       (map { $_->[0] } @shown),
+       'Links: ' . join(', ', map { "$count{$_} $_" . ($count{$_} > 1 ? 's' : '') } @kinds)
+           . '. A mention notifies the user, and a reference appears on the timeline of the issue or pull request it points to.'
+           . ((grep { $_->[0] =~ /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+\[\[/i } @shown)
+               ? ' In a pull request or a commit message, a closing keyword before a reference closes the issue on merge.' : ''),
+       $next));
+
+# Renders with POST /markdown, through gh so that its sign-in raises the rate limit, or without signing in.
+# Text for another host goes to that host only, and only if gh is signed in to it: a command must not choose where the text is sent.
+sub render {
+    my ($host, $context, $text) = @_;
+    require IPC::Open3;
+    my @hostname = $host eq '' ? () : ('--hostname', $host);
+    my $signed_in = system("gh auth token @{[map { quotemeta } @hostname]} >/dev/null 2>&1") == 0;
+    # Without a sign-in, gh's default host is github.com.
+    my $public = lc $host eq 'github.com' || $host eq '' && !$signed_in;
+    return (undef, "gh is not signed in to $host") unless $signed_in || $public;
+    my $request = JSON::PP->new->utf8->encode({ text => $text, mode => 'gfm', ($context ? (context => $context) : ()) });
+    my $error = 'neither gh nor curl could run';
+    local $SIG{PIPE} = 'IGNORE'; # gh without a sign-in exits before it reads the request.
+    for my $cmd (['gh', 'api', 'markdown', '--input', '-', '--include', @hostname],
+                 !$public ? () : ['curl', '-sS', '-i', '--suppress-connect-headers', '--max-time', '10', '-X', 'POST', '-H', 'Content-Type: application/json', '--data-binary', '@-', 'https://api.github.com/markdown']) {
+        my ($in, $out);
+        my $pid = eval { IPC::Open3::open3($in, $out, undef, @$cmd) } or next;
+        binmode $in; print $in $request; close $in;
+        my $response = do { local $/; <$out> } // '';
+        waitpid $pid, 0;
+        utf8::decode($response);
+        my ($status, $body) = $response =~ m{\AHTTP/[\d.]+ (\d+)[^\n]*\n.*?\r?\n\r?\n(.*)\z}s;
+        return $body if ($status // '') eq '200';
+        $error = $status ? "HTTP $status" : ($response =~ /(\S[^\n]*)/)[0] // "$cmd->[0] failed";
+    }
+    return (undef, $error);
+}
+
+# Replaces each link with [[text -> target]] and the rest of the HTML with plain text.
+sub mark {
+    my $html = shift;
+    my @found;
+    $html =~ s{<pre[^>]*>(?:<code[^>]*>)?(.*?)(?:</code>)?</pre>}{"```\n" . ($1 =~ s/\n?\z/\n/r) . "```"}gse;
+    $html =~ s{<code[^>]*>(.*?)</code>}{`$1`}gs;
+    $html =~ s{<a\s[^>]*>\s*(<img\s[^>]*>)\s*</a>}{$1}gs;
+    $html =~ s{<img\s([^>]*)>}{'![' . ($1 =~ /alt="([^"]*)"/ ? $1 : '') . ']'}ge;
+    $html =~ s{<a\s([^>]*)>(.*?)</a>}{
+        my ($attrs, $label) = ($1, $2);
+        $label =~ s/<[^>]+>//g;
+        my $class = $attrs =~ /class="([^"]*)"/ ? $1 : '';
+        my $href = $attrs =~ /href="([^"]*)"/ ? $1 : '';
+        if ($href =~ /^#/) { $label }
+        else {
+            # A Markdown link to an issue has no issue-link class, but it is a reference all the same.
+            push @found, $class =~ /(?:user|team)-mention/ ? 'mention'
+                       : $class =~ /issue-link/ || $href =~ m{^https://github\.com/[^/]+/[^/]+/(?:issues|pull|discussions)/\d+} ? 'issue or pull request reference'
+                       : $class =~ /commit-link/ ? 'commit' : 'other link';
+            "[[$label -> $href]]";
+        }
+    }gse;
+    $html =~ s{<br\s*/?>|</(?:p|li|h\d|blockquote|pre|tr)>}{\n}g;
+    $html =~ s{<li[^>]*>}{- }g;
+    $html =~ s/<[^>]+>//g;
+    my %entity = (amp => '&', lt => '<', gt => '>', quot => '"', apos => "'");
+    $html =~ s/&(?:#(\d+)|#x([0-9a-f]+)|(\w+));/defined $1 ? chr $1 : defined $2 ? chr hex $2 : $entity{$3} \/\/ "&$3;"/gie;
+    $html =~ s/\n{3,}/\n\n/g;
+    $html =~ s/\A\s+|\s+\z//g;
+    return [$html, \@found];
+}

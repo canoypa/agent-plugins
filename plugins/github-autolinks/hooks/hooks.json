@@ -10,6 +10,16 @@
           }
         ]
       }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/check-body\" \"${CLAUDE_PLUGIN_DATA}\" --end"
+          }
+        ]
+      }
     ]
   }
 }

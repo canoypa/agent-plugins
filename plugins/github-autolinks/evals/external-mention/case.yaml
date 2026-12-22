@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: external-mention
+description: 経緯の説明でただ指すだけの別のリポジトリの PR は、決まりに従ってリンクにならない形に直す
+tags: [github-autolinks]
+context:
+  scaffold_script: scaffold.sh

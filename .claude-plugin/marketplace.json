@@ -22,7 +22,7 @@
     },
     {
       "name": "github-autolinks",
-      "description": "Warn about unintended mentions and issue references in commits, issues, and pull requests.",
+      "description": "Show what GitHub turns into links in commits, issues, and pull requests.",
       "source": "./plugins/github-autolinks"
     },
     {

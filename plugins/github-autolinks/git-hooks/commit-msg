@@ -8,7 +8,7 @@ if printf '%s\n' "$msg" | grep -q '^# '; then
   msg=$(printf '%s\n' "$msg" | git stripspace --strip-comments)
 fi
 
-found=$(printf '%s\n' "$msg" | "$(dirname "$0")/check-autolinks" --commit | sed 's/^/  /')
+found=$(printf '%s\n' "$msg" | "$(dirname "$0")/check-autolinks" | sed 's/^/  /')
 [ -z "$found" ] && exit 0
 
 cat >&2 <<EOF
