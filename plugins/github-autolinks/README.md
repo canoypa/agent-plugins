@@ -5,20 +5,27 @@ Warns when a commit message, issue, or pull request would create mentions or iss
 ## What it does
 
 - A global Git `commit-msg` hook prints a warning when a commit message creates links on GitHub. The commit still goes through.
-- Inside Claude Code, a `PreToolUse` hook checks text before it is posted with `gh` (`issue create`, `issue edit`, `issue comment`, `pr create`, `pr edit`, `pr comment`, `pr review`, `pr merge`, and `gh api` requests) or with a GitHub MCP tool. If the text creates links, the call is denied once and the findings are shown to the agent. The agent can then fix the text, or repeat the same call to post it as is.
+- Inside Claude Code, a `PreToolUse` hook shows the agent how GitHub renders text before the text is posted, so the agent can catch both links it did not intend and links it meant to create but that GitHub will not create.
 
-## What it detects
+## Text posted from Claude Code
+
+The hook looks at the body of text posted with `gh` (`issue create`, `issue edit`, `issue comment`, `pr create`, `pr edit`, `pr comment`, `pr review`, `pr merge`, and the `body` and `commit_message` fields of `gh api` requests) or with a GitHub MCP tool.
+
+The first time a body is posted, the call is denied once. The hook renders the body with GitHub's [Markdown API](https://docs.github.com/en/rest/markdown/markdown#render-a-markdown-document) in the context of the target repository, and shows the result to the agent with each link marked as `[[text -> target]]`. If the result is what the agent intends, it repeats the call and the post goes through. If not, it edits the text, and the edited text is shown again before it is posted.
+
+If the text can't be rendered, for example without a network connection, the hook says so and lets the repeated call through.
+
+The hook needs the body before the command runs. It denies the call, and asks for the text to be passed another way, when the body is piped into `gh` or is a file that the same command writes.
+
+The target repository comes from `--repo`, the `gh api` path, or an issue or pull request URL in the command, and otherwise from the current repository. The Markdown API is called through `gh`, so a signed-in `gh` gets the higher rate limit. Without it, the API allows 60 requests per hour.
+
+## What the commit-msg hook detects
 
 - Mentions: `@user`, `@org`
 - References: `#123`, `GH-123`, `owner/repo#123`, and URLs of issues, pull requests, and discussions
 - Closing keywords followed by a reference, such as `closes #123`
 
-Email addresses and scoped package names such as `@types/node` are not flagged.
-
-Commit messages and Markdown text are checked differently:
-
-- In a commit message, backticks do not stop references or closing keywords.
-- In issue and pull request text, code spans and code blocks are skipped. Pull request text is also checked as a commit message, because a squash merge can turn it into one. Findings that apply only to squash merges are marked `(squash merge)`.
+Email addresses and scoped package names such as `@types/node` are not flagged. Backticks do not stop references or closing keywords in a commit message.
 
 ## Setup
 
@@ -30,10 +37,12 @@ This copies the `commit-msg` hook to `~/.config/git/hooks/github-autolinks/` and
 
 The `PreToolUse` hook needs no setup. It works once the plugin is enabled.
 
-Requires Git with support for config-based hooks (`hook.<name>.command`) and Perl.
+Requires Git with support for config-based hooks (`hook.<name>.command`) and Perl. The `PreToolUse` hook also uses `gh` or `curl`.
 
 ## Limitations
 
-- Detection uses patterns, not GitHub itself, so it can miss links that GitHub creates or flag text that GitHub ignores.
-- The `PreToolUse` hook reads text from the `gh` command line, from files passed with `--body-file`, `--input`, or `-F`, and from heredocs. Text passed in other ways may not be checked.
+- The `commit-msg` hook detects links with patterns, not GitHub itself, so it can miss links that GitHub creates or flag text that GitHub ignores.
+- Titles are not checked.
+- A `pr merge` commit message is rendered as Markdown. GitHub may link a commit message differently.
+- A commit that has not been pushed yet does not render as a link.
 - Text posted outside Claude Code, such as from the GitHub web interface, is not checked.
