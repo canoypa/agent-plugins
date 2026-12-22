@@ -232,7 +232,9 @@ deny(join "\n\n", !@kinds
     : ("github-autolinks: GitHub renders this text$where as below. Each [[text -> target]] is a link; nothing else is.",
        (map { $_->[0] } @shown),
        'Links: ' . join(', ', map { "$count{$_} $_" . ($count{$_} > 1 ? 's' : '') } @kinds)
-           . '. A mention notifies the user, and a reference appears on the timeline of the issue or pull request it points to.',
+           . '. A mention notifies the user, and a reference appears on the timeline of the issue or pull request it points to.'
+           . ((grep { $_->[0] =~ /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+\[\[/i } @shown)
+               ? ' In a pull request or a commit message, a closing keyword before a reference closes the issue on merge.' : ''),
        $next));
 
 # Renders with POST /markdown, through gh so that its sign-in raises the rate limit, or without signing in.

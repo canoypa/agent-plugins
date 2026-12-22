@@ -1,6 +1,6 @@
 # github-autolinks
 
-Warns when a commit message, issue, or pull request would create mentions or issue references on GitHub that you may not intend.
+Shows what GitHub turns into links in commit messages, issues, and pull requests, before the text is posted.
 
 ## What it does
 
@@ -17,7 +17,7 @@ If the text can't be rendered, for example without a network connection, the hoo
 
 The hook needs the body before the command runs. It denies the call, and asks for the text to be passed another way, when the body is piped into `gh`, contains a shell expansion such as `$BODY`, or is in a file that an earlier part of the same command names and may write.
 
-The target repository comes from `--repo`, the `gh api` path, or an issue or pull request URL in the command, and otherwise from the current repository. The Markdown API is called through `gh`, so a signed-in `gh` gets the higher rate limit. Without it, the API allows 60 requests per hour. Text for a GitHub Enterprise host is rendered by that host only.
+The target repository comes from `--repo`, the `gh api` path, or an issue or pull request URL in the command, and otherwise from the current repository. The Markdown API is called through `gh`, so a signed-in `gh` gets the higher rate limit. Without it, the API allows 60 requests per hour. Text for a GitHub Enterprise host is rendered by that host only, and only if `gh` is signed in to it.
 
 ## What the commit-msg hook detects
 
@@ -42,7 +42,8 @@ Requires Git with support for config-based hooks (`hook.<name>.command`) and Per
 ## Limitations
 
 - The `commit-msg` hook detects links with patterns, not GitHub itself, so it can miss links that GitHub creates or flag text that GitHub ignores.
-- Titles are not checked.
+- Titles and `gh api graphql` requests are not checked.
+- A pull request description is not checked as a commit message. If a squash merge turns it into one, GitHub also links references inside backticks.
 - A `pr merge` commit message is rendered as Markdown. GitHub may link a commit message differently.
 - A commit that has not been pushed yet does not render as a link.
 - Text posted outside Claude Code, such as from the GitHub web interface, is not checked.
