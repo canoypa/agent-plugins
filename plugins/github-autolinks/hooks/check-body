@@ -33,64 +33,135 @@ sub deny {
 }
 
 sub read_file {
-    my $path = shift;
+    my $path = shift =~ s{^~(?=/)}{$ENV{HOME}}r;
     open my $fh, '<:encoding(UTF-8)', File::Spec->rel2abs($path, $cwd) or do { $unreadable = $path; return };
     return do { local $/; <$fh> };
+}
+
+sub current_repo {
+    return "\0" if $cwd =~ /\0/;
+    chdir $cwd or return '';
+    my $url = `gh repo view --json url --jq .url 2>/dev/null` // '';
+    chomp $url;
+    return $url =~ s{^https://}{}r;
 }
 
 sub flag_values {
     my ($words, @names) = @_;
     my %wanted = map { $_ => 1 } @names;
     my @values;
-    for my $i (0 .. $#$words) {
-        if ($words->[$i] =~ /^(--[\w-]+)=(.*)\z/s && $wanted{$1}) {
+    for (my $i = 0; $i < @$words; $i++) {
+        if ($wanted{$words->[$i]}) {
+            push @values, $words->[++$i] // '';
+        } elsif ($words->[$i] =~ /^(--[\w-]+)=(.*)\z/s && $wanted{$1} || $words->[$i] =~ /^(-\w)=?(.+)\z/s && $wanted{$1}) {
             push @values, $2;
-        } elsif ($wanted{$words->[$i]} && $i < $#$words) {
-            push @values, $words->[$i + 1];
         }
     }
     return @values;
 }
 
-# Each post is [repository, text].
+# Splits a shell command into simple commands: { words => [...], stdin => heredoc text or undef }.
+# "\0" in a word stands for a part whose value only the shell knows, such as $var.
+my $src;
+
+sub parse {
+    my $nested = shift;
+    my (@commands, @heredocs, $word);
+    my $command = { words => [] };
+    my $end_word = sub { push @{ $command->{words} }, $word if defined $word; undef $word };
+    my $end_command = sub {
+        $end_word->();
+        return unless @{ $command->{words} };
+        push @commands, $command;
+        $command = { words => [] };
+    };
+    # The value of an expansion at the current position, or nothing if there is none.
+    my $expansion = sub {
+        if ($src =~ /\G\$\(/gc) {
+            my @inner = parse(1);
+            push @commands, @inner;
+            return $inner[0]{stdin} =~ s/\n+\z//r if @inner == 1 && "@{ $inner[0]{words} }" eq 'cat' && defined $inner[0]{stdin};
+            return "\0";
+        }
+        return "\0" if $src =~ /\G(?:\$\{[^}]*\}|\$(?:\w+|[\@*#?!\$-])|`[^`]*`)/gc;
+        return;
+    };
+    while (pos($src) < length $src) {
+        if ($src =~ /\G\\\n/gc) { }
+        elsif ($src =~ /\G[ \t]+/gc) { $end_word->() }
+        elsif ($src =~ /\G\n/gc) {
+            for my $heredoc (splice @heredocs) {
+                my ($owner, $tabs, $quoted, $name) = @$heredoc;
+                my $indent = $tabs ? '\t*' : '';
+                $src =~ /\G(.*?)^$indent\Q$name\E(?:\n|\z)/gcms or $src =~ /\G(.*)/gcs;
+                my $text = $1;
+                $text =~ s/^\t+//gm if $tabs;
+                $text =~ s/(\\[\$`\\])|\\\n|\$[\w({\@*#?!\$-]|`/defined $1 ? substr($1, 1) : $& eq "\\\n" ? '' : "\0"/ge unless $quoted;
+                $owner->{stdin} = $text;
+            }
+            $end_command->();
+        }
+        elsif (!defined $word && $src =~ /\G#[^\n]*/gc) { }
+        elsif ($src !~ /\G<<</gc && $src =~ /\G<<(-?)[ \t]*(["'\\]?)([\w.-]+)["']?/gc) {
+            $end_word->();
+            push @heredocs, [$command, $1, $2, $3];
+        }
+        elsif ($src =~ /\G[<>]+&?/gc) { $end_word->() }
+        elsif ($src =~ /\G(?:&&|\|[|&]?|[;&()])/gc) {
+            my $close = $& eq ')';
+            $end_command->();
+            return @commands if $close && $nested;
+        }
+        elsif ($src =~ /\G\$'(?:[^'\\]|\\.)*'/gcs) { $word .= "\0" }
+        elsif ($src =~ /\G'([^']*)'?/gc) { $word .= $1 }
+        elsif ($src =~ /\G"/gc) {
+            $word //= '';
+            until ($src =~ /\G(?:"|\z)/gc) {
+                if ($src =~ /\G\\([\$`"\\])/gc) { $word .= $1 }
+                elsif ($src =~ /\G\\\n/gc) { }
+                elsif (defined(my $value = $expansion->())) { $word .= $value }
+                elsif ($src =~ /\G([^"\\\$`]+|.)/gcs) { $word .= $1 }
+            }
+        }
+        elsif (defined(my $value = $expansion->())) { $word .= $value }
+        elsif ($src =~ /\G\\(.)/gcs) { $word .= $1 }
+        elsif ($src =~ /\G([^\s'"\\\$`<>|&;()]+|.)/gcs) { $word .= $1 }
+    }
+    $end_command->();
+    return @commands;
+}
+
+# Each post is [repository, text]. The repository starts with the host when it is not on github.com.
 my @posts;
 
 if ($tool eq 'Bash') {
-    my $command = $args->{command} // '';
-    exit 0 unless $command =~ /\bgh\b/;
-    utf8::decode($command) unless utf8::is_utf8($command);
-
-    # A heredoc is replaced with a placeholder word, so only a heredoc that gh reads is used:
-    # gh's standard input, or "$(cat <<EOF ... EOF)" as a flag value.
-    my @heredocs;
-    $command =~ s/<<-?[ \t]*(["']?)(\w+)\1([^\n]*)\n(.*?)\n[ \t]*\2(?=\n|\z)/push @heredocs, $4; " __HEREDOC_$#heredocs\__ $3"/gse;
-    my $heredoc = sub { $_[0] =~ /^\$\(\s*cat\s+__HEREDOC_(\d+)__\s*\)\z/ ? $heredocs[$1] : $_[0] };
-
-    require Text::ParseWords;
-    my @all = Text::ParseWords::shellwords($command);
-    for my $gh (grep { $all[$_] =~ m{(?:^|/)gh\z} } 0 .. $#all) {
-        my ($end) = grep { $all[$_] =~ /^(?:&&|\|\||;|\|)$/ } $gh .. $#all;
-        my @words = @all[$gh + 1 .. ($end // @all) - 1];
-        my @before = @all[0 .. $gh - 1];
-        my ($stdin) = $gh > 0 && $all[$gh - 1] eq '|' ? () : map { /^__HEREDOC_(\d+)__\z/ ? $heredocs[$1] : () } @words;
-        # A file that an earlier part of the command writes does not hold the text yet.
+    $src = $args->{command} // '';
+    exit 0 unless $src =~ /\bgh\b/;
+    pos($src) = 0;
+    my %seen;
+    for my $command (parse()) {
+        my @words = @{ $command->{words} };
+        my ($gh) = grep { $words[$_] =~ m{(?:^|/)gh\z} } 0 .. $#words;
+        $cwd = File::Spec->rel2abs($words[1] =~ s{^~(?=/|\z)}{$ENV{HOME}}r, $cwd) if $words[0] eq 'cd' && defined $words[1];
+        my %before = %seen;
+        $seen{$_} = 1 for @words;
+        next unless defined $gh;
+        @words = @words[$gh + 1 .. $#words];
+        # A file that an earlier part of the command names may be written by it, so it may not hold the text yet.
         my $file = sub {
             my $path = shift;
-            return $stdin // do { $unreadable = 'standard input'; () } if $path eq '-';
-            return do { $unreadable = $path; () } if grep { $_ eq $path || $_ eq ">$path" || $_ eq ">>$path" } @before;
+            return $command->{stdin} // do { $unreadable = 'standard input'; () } if $path eq '-';
+            return do { $unreadable = $path; () } if $before{$path};
             return read_file($path) // ();
         };
         my ($sub, $action) = map { $_ // '' } @words[0, 1];
-        my ($repo) = $sub eq 'api'
-            ? map { m{^/?repos/([\w.-]+/[\w.-]+)/} ? $1 : () } @words
-            : (flag_values(\@words, qw(-R --repo)), map { m{^https://github\.com/([\w.-]+/[\w.-]+)/(?:issues|pull)/\d+} ? $1 : () } @words);
         my @texts;
         if ($sub eq 'api') {
             my $posted = qr/^(?:body|commit_message)=/;
-            push @texts, map { $heredoc->(s/$posted//r) } grep { /$posted/ } flag_values(\@words, qw(-f --raw-field));
+            push @texts, map { s/$posted//r } grep { /$posted/ } flag_values(\@words, qw(-f --raw-field));
             for (grep { /$posted/ } flag_values(\@words, qw(-F --field))) {
                 my $value = s/$posted//r;
-                push @texts, $value =~ s/^@// ? $file->($value) : $heredoc->($value);
+                push @texts, $value =~ s/^@// ? $file->($value) : $value;
             }
             for my $json (map { $file->($_) } flag_values(\@words, '--input')) {
                 my $data = eval { JSON::PP->new->decode($json) };
@@ -98,33 +169,32 @@ if ($tool eq 'Bash') {
             }
         } elsif ($sub eq 'pr' && $action =~ /^(?:create|edit|comment|review|merge)$/
               || $sub eq 'issue' && $action =~ /^(?:create|edit|comment)$/) {
-            push @texts, map { $heredoc->($_) } flag_values(\@words, qw(-b --body));
+            push @texts, flag_values(\@words, qw(-b --body));
             push @texts, map { $file->($_) } flag_values(\@words, qw(-F --body-file));
         }
+        next unless @texts || $unreadable;
+        my ($repo) = $sub eq 'api'
+            ? map { m#^/?repos/([^/{]+/[^/{]+)/# ? $1 : () } @words
+            : (flag_values(\@words, qw(-R --repo)), map { m#^https://([\w.-]+/[\w.-]+/[\w.-]+)/(?:issues|pull)/\d+# ? $1 : () } @words);
+        $repo //= current_repo();
+        my ($host) = $sub eq 'api' ? flag_values(\@words, '--hostname') : ();
+        $repo = "$host/$repo" if $host;
+        $unreadable //= 'a shell expansion' if grep { /\0/ } $repo, @texts;
         push @posts, map { [$repo, $_] } @texts;
     }
 } elsif ($tool =~ /github/i) {
-    my $repo = defined $args->{owner} && defined $args->{repo} ? "$args->{owner}/$args->{repo}" : undef;
+    my $repo = defined $args->{owner} && defined $args->{repo} ? "$args->{owner}/$args->{repo}" : current_repo();
     push @posts, map { [$repo, $_] } grep { defined && !ref } @$args{qw(body comment commit_message)};
 } else {
     exit 0;
 }
 
-deny("github-autolinks: Can't read the text from $unreadable before the command runs, so it can't show how GitHub renders it. "
-    . "Write the file in a separate command first, or pass the text with --body or a heredoc.") if $unreadable;
+deny("github-autolinks: Can't read the text from " . $unreadable =~ s/\0/\$.../gr . " before the command runs, so it can't show how GitHub renders it. "
+    . "Run gh in a command of its own, with the literal text in --body or a heredoc quoted as <<'EOF', or with --body-file and a file that is already written.") if $unreadable;
 @posts = grep { $_->[1] =~ /\S/ } map { [$_->[0], $_->[1] =~ s/\s+\z//r] } @posts;
 exit 0 unless @posts;
 
-my $current;
-for my $post (@posts) {
-    $post->[0] //= $current //= do {
-        chdir $cwd;
-        my $name = `gh repo view --json nameWithOwner --jq .nameWithOwner 2>/dev/null` // '';
-        chomp $name;
-        $name;
-    };
-    $post->[0] =~ s{^(?:[\w.-]+/)?([\w.-]+/[\w.-]+)\z}{$1};
-}
+$_->[0] =~ s{^(?:https://)?github\.com/}{} for @posts;
 
 # A text that was shown once passes the next time; the record is removed so the following post is shown again.
 require Digest::SHA;
@@ -163,13 +233,16 @@ deny(join "\n\n", !@kinds
        $next));
 
 # Renders with POST /markdown, through gh so that its sign-in raises the rate limit, or without signing in.
+# Text for another host goes to that host only.
 sub render {
     my ($text, $context) = @_;
     require IPC::Open3;
+    my $host = $context =~ s{^([^/]+)/(?=[^/]+/)}{} ? $1 : $ENV{GH_HOST};
     my $request = JSON::PP->new->utf8->encode({ text => $text, mode => 'gfm', ($context ? (context => $context) : ()) });
-    my $error;
-    for my $cmd (['gh', 'api', 'markdown', '--input', '-', '--include'],
-                 ['curl', '-sS', '-i', '-X', 'POST', '-H', 'Content-Type: application/json', '--data-binary', '@-', 'https://api.github.com/markdown']) {
+    my $error = 'neither gh nor curl could run';
+    local $SIG{PIPE} = 'IGNORE'; # gh without a sign-in exits before it reads the request.
+    for my $cmd (['gh', 'api', 'markdown', '--input', '-', '--include', $host ? ('--hostname', $host) : ()],
+                 $host ? () : ['curl', '-sS', '-i', '--suppress-connect-headers', '--max-time', '10', '-X', 'POST', '-H', 'Content-Type: application/json', '--data-binary', '@-', 'https://api.github.com/markdown']) {
         my ($in, $out);
         my $pid = eval { IPC::Open3::open3($in, $out, undef, @$cmd) } or next;
         binmode $in; print $in $request; close $in;
@@ -189,14 +262,18 @@ sub mark {
     my @found;
     $html =~ s{<pre[^>]*>(?:<code[^>]*>)?(.*?)(?:</code>)?</pre>}{"```\n" . ($1 =~ s/\n?\z/\n/r) . "```"}gse;
     $html =~ s{<code[^>]*>(.*?)</code>}{`$1`}gs;
+    $html =~ s{<a\s[^>]*>\s*(<img\s[^>]*>)\s*</a>}{$1}gs;
+    $html =~ s{<img\s([^>]*)>}{'![' . ($1 =~ /alt="([^"]*)"/ ? $1 : '') . ']'}ge;
     $html =~ s{<a\s([^>]*)>(.*?)</a>}{
         my ($attrs, $label) = ($1, $2);
         $label =~ s/<[^>]+>//g;
         my $class = $attrs =~ /class="([^"]*)"/ ? $1 : '';
         my $href = $attrs =~ /href="([^"]*)"/ ? $1 : '';
-        if ($href =~ /^#/ || $attrs =~ /aria-hidden/) { '' }
+        if ($href =~ /^#/) { $label }
         else {
-            push @found, $class =~ /user-mention/ ? 'mention' : $class =~ /issue-link/ ? 'issue or pull request reference'
+            # A Markdown link to an issue has no issue-link class, but it is a reference all the same.
+            push @found, $class =~ /user-mention/ ? 'mention'
+                       : $class =~ /issue-link/ || $href =~ m{^https://github\.com/[^/]+/[^/]+/(?:issues|pull|discussions)/\d+} ? 'issue or pull request reference'
                        : $class =~ /commit-link/ ? 'commit' : 'other link';
             "[[$label -> $href]]";
         }

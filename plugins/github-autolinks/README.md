@@ -15,9 +15,9 @@ The first time a body is posted, the call is denied once. The hook renders the b
 
 If the text can't be rendered, for example without a network connection, the hook says so and lets the repeated call through.
 
-The hook needs the body before the command runs. It denies the call, and asks for the text to be passed another way, when the body is piped into `gh` or is a file that the same command writes.
+The hook needs the body before the command runs. It denies the call, and asks for the text to be passed another way, when the body is piped into `gh`, contains a shell expansion such as `$BODY`, or is in a file that an earlier part of the same command names and may write.
 
-The target repository comes from `--repo`, the `gh api` path, or an issue or pull request URL in the command, and otherwise from the current repository. The Markdown API is called through `gh`, so a signed-in `gh` gets the higher rate limit. Without it, the API allows 60 requests per hour.
+The target repository comes from `--repo`, the `gh api` path, or an issue or pull request URL in the command, and otherwise from the current repository. The Markdown API is called through `gh`, so a signed-in `gh` gets the higher rate limit. Without it, the API allows 60 requests per hour. Text for a GitHub Enterprise host is rendered by that host only.
 
 ## What the commit-msg hook detects
 
