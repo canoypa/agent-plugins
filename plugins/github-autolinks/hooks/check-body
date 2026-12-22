@@ -141,7 +141,10 @@ if ($tool eq 'Bash') {
     my %seen;
     for my $command (parse()) {
         my @words = @{ $command->{words} };
-        my ($gh) = grep { $words[$_] =~ m{(?:^|/)gh\z} } 0 .. $#words;
+        # Only a gh that runs counts. This hook runs before the permission check, so "echo gh ... -F file" must not get the file read and sent.
+        my ($gh) = grep { $words[$_] !~ /^(?:\w+=.*|then|do|else|if|while|until|!|\{|time|env|command|exec)\z/s } 0 .. $#words;
+        undef $gh if defined $gh && $words[$gh] !~ m{(?:^|/)gh\z};
+        my ($env_host) = map { /^GH_HOST=(.*)/s ? $1 : () } @words[0 .. ($gh // 0) - 1];
         $cwd = File::Spec->rel2abs($words[1] =~ s{^~(?=/|\z)}{$ENV{HOME}}r, $cwd) if $words[0] eq 'cd' && defined $words[1];
         my %before = %seen;
         $seen{$_} = 1 for @words;
@@ -177,8 +180,8 @@ if ($tool eq 'Bash') {
             ? map { m#^/?repos/([^/{]+/[^/{]+)/# ? $1 : () } @words
             : (flag_values(\@words, qw(-R --repo)), map { m#^https://([\w.-]+/[\w.-]+/[\w.-]+)/(?:issues|pull)/\d+# ? $1 : () } @words);
         $repo //= current_repo();
-        my ($host) = $sub eq 'api' ? flag_values(\@words, '--hostname') : ();
-        $repo = "$host/$repo" if $host;
+        my ($host) = ($sub eq 'api' ? flag_values(\@words, '--hostname') : (), $env_host // ());
+        $repo = "$host/$repo" if $host && $repo !~ m{/.*/};
         $unreadable //= 'a shell expansion' if grep { /\0/ } $repo, @texts;
         push @posts, map { [$repo, $_] } @texts;
     }
@@ -233,11 +236,12 @@ deny(join "\n\n", !@kinds
        $next));
 
 # Renders with POST /markdown, through gh so that its sign-in raises the rate limit, or without signing in.
-# Text for another host goes to that host only.
+# Text for another host goes to that host only, and only if gh is signed in to it: a command must not choose where the text is sent.
 sub render {
     my ($text, $context) = @_;
     require IPC::Open3;
     my $host = $context =~ s{^([^/]+)/(?=[^/]+/)}{} ? $1 : $ENV{GH_HOST};
+    return (undef, "gh is not signed in to $host") if $host && system("gh auth token --hostname \Q$host\E >/dev/null 2>&1") != 0;
     my $request = JSON::PP->new->utf8->encode({ text => $text, mode => 'gfm', ($context ? (context => $context) : ()) });
     my $error = 'neither gh nor curl could run';
     local $SIG{PIPE} = 'IGNORE'; # gh without a sign-in exits before it reads the request.
