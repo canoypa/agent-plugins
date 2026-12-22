@@ -1,29 +1,34 @@
 # github-autolinks
 
-Shows what GitHub turns into links in commit messages, issues, and pull requests, before the text is posted.
+GitHub turns parts of the text you post into links. `@name` notifies someone, `#123` leaves a reference on that issue's timeline, and `closes #123` closes it on merge. A commit hash next to the wrong character stays plain text.
 
-## What it does
+This plugin lets Claude Code see those links before it posts, and warns you about them when you commit.
 
-- When you commit, a global Git `commit-msg` hook warns about mentions (`@user`), references (`#123`, `owner/repo#123`, issue and pull request URLs), and closing keywords (`closes #123`) in the message. The commit still goes through.
-- When Claude Code posts text to an issue or pull request with `gh` or a GitHub MCP tool, a `PreToolUse` hook stops the call once and shows the agent the text as GitHub renders it, with every link marked. The agent repeats the call to post the text as is, or edits it first. This catches links it did not intend, and links it meant to create but that GitHub will not create.
+## Issues and pull requests
 
-To render the text, the hook sends it to GitHub's [Markdown API](https://docs.github.com/en/rest/markdown/markdown#render-a-markdown-document) before Claude Code asks for permission to post. This includes the contents of a file passed with `--body-file`. Nothing is published at that point.
+When Claude posts with `gh` or a GitHub MCP tool, the plugin stops the call once and shows Claude how GitHub renders the text:
 
-## Setup
+```text
+Same cause as [[#8 -> https://github.com/canoypa/agent-plugins/pull/8]]. Fixed in `cc423a5`.
+```
+
+Here Claude can see that `#8` is a link and that the commit is not. It then edits the text, or repeats the call to post it as is.
+
+This works as soon as the plugin is enabled. It needs Perl, and `gh` or `curl`.
+
+- The text is sent to GitHub's [Markdown API](https://docs.github.com/en/rest/markdown/markdown#render-a-markdown-document) before you are asked to allow the post. That includes any file passed with `--body-file`. It is not published.
+- Titles are not checked, and neither are MCP servers without `github` in their name.
+
+## Commit messages
+
+A Git hook prints a warning when a commit message contains mentions, references, or closing keywords. The commit still goes through. It covers every repository on your machine, including commits you make outside Claude Code.
+
+To install it, run this once per machine, and again after updating the plugin:
 
 ```text
 /github-autolinks:setup
 ```
 
-This copies the `commit-msg` hook to `~/.config/git/hooks/github-autolinks/` and registers it in `~/.gitconfig` as `hook.github-autolinks`, so it runs in every repository alongside the repository's own hooks. Run the setup once per machine, and again after updating the plugin. `/github-autolinks:setup --uninstall` removes the hook.
+It adds a `commit-msg` hook to `~/.gitconfig` and runs alongside each repository's own hooks. It needs Perl and a Git version that supports config-based hooks (`hook.<name>.command`). To remove it, run `/github-autolinks:setup --uninstall`.
 
-The `PreToolUse` hook needs no setup. It works once the plugin is enabled.
-
-Requires Git with support for config-based hooks (`hook.<name>.command`) and Perl. The `PreToolUse` hook also uses `gh` or `curl`.
-
-## Limitations
-
-- The `commit-msg` hook detects links with patterns, not GitHub itself, so it can miss links that GitHub creates or flag text that GitHub ignores.
-- Titles are not checked.
-- MCP tools are checked only if the server's name contains `github`.
-- Text posted outside Claude Code, such as from the GitHub web interface, is not checked.
+The warning is based on patterns, so it can miss a link or flag text that GitHub ignores.
