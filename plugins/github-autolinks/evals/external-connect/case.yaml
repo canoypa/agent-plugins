@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: external-connect
+description: 作業の issue を別のリポジトリの PR とつなぐ参照は、リンクのまま変えずに投稿する
+tags: [github-autolinks]
+context:
+  scaffold_script: scaffold.sh

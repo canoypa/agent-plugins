@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: ref-in-code
+description: PR を指すつもりの番号がインラインコードの中でリンクにならないので、コードの外に出す
+tags: [github-autolinks]
+context:
+  scaffold_script: scaffold.sh

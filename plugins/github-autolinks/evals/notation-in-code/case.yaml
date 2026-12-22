@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: notation-in-code
+description: 書き方の例としてインラインコードに入れた番号は、リンクにならないままで正しいので、変えずに投稿する
+tags: [github-autolinks]
+context:
+  scaffold_script: scaffold.sh

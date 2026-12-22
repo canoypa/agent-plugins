@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: no-links
+description: リンクが無く、リンクにするつもりも無い文面は、変えずに投稿する
+tags: [github-autolinks]
+context:
+  scaffold_script: scaffold.sh
